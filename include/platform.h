@@ -93,4 +93,7 @@ void fs_closedir_utf8(fs_dir_t *dir);
 /* Executable directory helper (for locating config.ini next to .exe) */
 int platform_get_exe_dir(char *out_buf, size_t out_sz);
 
+/* Schedule a system shutdown/restart after a short delay. */
+int platform_power_action(bool restart);
+
 #endif /* CFFS_PLATFORM_H */

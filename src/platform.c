@@ -250,6 +250,23 @@ int platform_get_exe_dir(char *out_buf, size_t out_sz) {
     return wide_to_utf8(wpath, out_buf, (int)out_sz);
 }
 
+int platform_power_action(bool restart) {
+    wchar_t command[128];
+    swprintf(command, sizeof(command) / sizeof(command[0]),
+             L"shutdown.exe %ls /t 5 /f /d p:0:0",
+             restart ? L"/r" : L"/s");
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof(si));
+    memset(&pi, 0, sizeof(pi));
+    si.cb = sizeof(si);
+    if (!CreateProcessW(NULL, command, NULL, NULL, FALSE, CREATE_NO_WINDOW,
+                        NULL, NULL, &si, &pi)) return -1;
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return 0;
+}
+
 #else /* POSIX (Linux / macOS) */
 
 #include <dirent.h>
@@ -454,6 +471,21 @@ int platform_get_exe_dir(char *out_buf, size_t out_sz) {
     }
     if (getcwd(out_buf, out_sz) != NULL) return 0;
     return -1;
+}
+
+int platform_power_action(bool restart) {
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        sleep(5);
+        if (restart) {
+            execl("/sbin/shutdown", "shutdown", "-r", "now", (char *)NULL);
+        } else {
+            execl("/sbin/shutdown", "shutdown", "-h", "now", (char *)NULL);
+        }
+        _exit(127);
+    }
+    return 0;
 }
 
 #endif

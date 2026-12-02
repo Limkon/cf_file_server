@@ -17,6 +17,7 @@ void config_init_defaults(server_config_t *cfg) {
     cfg->allow_mkdir = true;
     cfg->allow_delete = false;
     cfg->allow_web_mount = true;
+    cfg->allow_power_control = false;
     cfg->start_with_windows = true;
     cfg->show_tray_icon = true;
     cfg->hotkey_modifiers = 0x0001 | 0x0002; /* MOD_ALT | MOD_CONTROL */
@@ -140,7 +141,9 @@ int config_save(server_config_t *cfg) {
         "allow_upload = %d\n"
         "allow_mkdir = %d\n"
         "allow_delete = %d\n"
-        "allow_web_mount = %d\n\n"
+        "allow_web_mount = %d\n"
+        "# 远程关机/重启属于高风险功能，默认关闭\n"
+        "allow_power_control = %d\n\n"
         "[app]\n"
         "# Windows UI: 开机启动与显示/隐藏窗口的全局快捷键\n"
         "start_with_windows = %d\n"
@@ -159,6 +162,7 @@ int config_save(server_config_t *cfg) {
         cfg->allow_mkdir ? 1 : 0,
         cfg->allow_delete ? 1 : 0,
         cfg->allow_web_mount ? 1 : 0,
+        cfg->allow_power_control ? 1 : 0,
         cfg->start_with_windows ? 1 : 0,
         cfg->show_tray_icon ? 1 : 0,
         cfg->hotkey_modifiers,
@@ -248,6 +252,8 @@ int config_load_or_create(server_config_t *cfg, const char *path) {
                 cfg->allow_delete = parse_bool(val);
             } else if (strcmp(key, "allow_web_mount") == 0) {
                 cfg->allow_web_mount = parse_bool(val);
+            } else if (strcmp(key, "allow_power_control") == 0) {
+                cfg->allow_power_control = parse_bool(val);
             }
         } else if (strcmp(section, "app") == 0) {
             if (strcmp(key, "start_with_windows") == 0) {

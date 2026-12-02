@@ -300,6 +300,35 @@ static void handle_api_delete(server_config_t *cfg, sock_t client, const http_re
     send_json_ok(client);
 }
 
+static void handle_api_power(server_config_t *cfg, sock_t client, const http_request_t *req) {
+    if (!cfg->allow_power_control) {
+        send_json_err(client, 403, "远程关机和重启功能未启用");
+        return;
+    }
+    /* A custom header forces cross-origin browsers to preflight, preventing CSRF. */
+    if (strcmp(req->power_confirm_header, "power-control") != 0) {
+        send_json_err(client, 403, "缺少电源操作确认标记");
+        return;
+    }
+    char action[32] = {0};
+    if (query_get_param(req->query, "action", action, sizeof(action)) != 0) {
+        send_json_err(client, 400, "缺少 action 参数");
+        return;
+    }
+    bool restart;
+    if (strcmp(action, "shutdown") == 0) restart = false;
+    else if (strcmp(action, "restart") == 0) restart = true;
+    else {
+        send_json_err(client, 400, "仅支持 shutdown 或 restart");
+        return;
+    }
+    if (platform_power_action(restart) != 0) {
+        send_json_err(client, 500, "无法执行电源操作，请检查系统权限");
+        return;
+    }
+    send_json_ok(client);
+}
+
 static void handle_api_mounts(server_config_t *cfg, sock_t client, const http_request_t *req) {
     if (!cfg->allow_web_mount) {
         send_json_err(client, 403, "当前配置已锁定在线挂载修改");
@@ -361,6 +390,10 @@ void handle_http_request(server_config_t *cfg, sock_t client, http_request_t *re
         }
         if (strcmp(req->path, "/api/mounts") == 0) {
             handle_api_mounts(cfg, client, req);
+            return;
+        }
+        if (strcmp(req->path, "/api/power") == 0) {
+            handle_api_power(cfg, client, req);
             return;
         }
         send_json_err(client, 404, "未知接口");
