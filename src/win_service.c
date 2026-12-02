@@ -86,7 +86,8 @@ static int install_service(void) {
 static int uninstall_service(void) {
     SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
     if (!scm) return 1;
-    SC_HANDLE service = OpenServiceW(scm, SERVICE_STOP | SERVICE_QUERY_STATUS | DELETE);
+    SC_HANDLE service = OpenServiceW(scm, SERVICE_NAME,
+                                     SERVICE_STOP | SERVICE_QUERY_STATUS | DELETE);
     if (!service) {
         DWORD err = GetLastError();
         CloseServiceHandle(scm);
