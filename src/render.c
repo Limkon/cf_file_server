@@ -73,6 +73,11 @@ int render_virtual_root_html(server_config_t *cfg, strbuf_t *out) {
     if (cfg->allow_web_mount) {
         sb_append_str(out, "<button class=\"btn btn-primary\" onclick=\"toggleAddBox()\">+ 添加访问目录 / 磁盘</button>");
     }
+    if (cfg->allow_power_control) {
+        sb_append_str(out,
+            "<button class=\"btn btn-danger\" onclick=\"powerAction('restart')\">重启主机</button>"
+            "<button class=\"btn btn-danger\" onclick=\"powerAction('shutdown')\">关闭主机</button>");
+    }
     sb_append_str(out, "</div></div>");
 
     if (cfg->allow_web_mount) {
@@ -147,6 +152,16 @@ int render_virtual_root_html(server_config_t *cfg, strbuf_t *out) {
             "if(!j.ok){alert(j.error||'移除失败');return;}"
             "location.reload();"
             "}"
+            "</script>");
+    }
+    if (cfg->allow_power_control) {
+        sb_append_str(out,
+            "<script>async function powerAction(action){"
+            "var label=action==='restart'?'重启':'关机';"
+            "if(!confirm('确定要远程'+label+'这台主机吗？操作将在 5 秒后执行。'))return;"
+            "var r=await fetch('/api/power?action='+action,{method:'POST',headers:{'X-CFFS-Power-Confirm':'power-control'}});"
+            "var j=await r.json();if(!j.ok){alert(j.error||'操作失败');return;}"
+            "alert('命令已提交，主机将在 5 秒后'+label+'。');}"
             "</script>");
     }
 
@@ -228,6 +243,11 @@ int render_directory_html(server_config_t *cfg, const resolved_path_t *dir_res, 
         sb_append_str(out,
             "<input type=\"file\" id=\"filePicker\" multiple style=\"display:none\" onchange=\"uploadSelected(this.files)\">"
             "<button class=\"btn btn-primary\" onclick=\"document.getElementById('filePicker').click()\">&#11014; 上传文件</button>");
+    }
+    if (cfg->allow_power_control) {
+        sb_append_str(out,
+            "<button class=\"btn btn-danger\" onclick=\"powerAction('restart')\">重启主机</button>"
+            "<button class=\"btn btn-danger\" onclick=\"powerAction('shutdown')\">关闭主机</button>");
     }
     sb_append_str(out, "<a class=\"btn\" href=\"");
     sb_append_url_encoded_path(out, dir_res->clean_vpath);
@@ -334,6 +354,17 @@ int render_directory_html(server_config_t *cfg, const resolved_path_t *dir_res, 
         "<div class=\"modal-box\"><div class=\"modal-head\"><span id=\"pvTitle\">预览</span>"
         "<button class=\"btn\" onclick=\"closePreview()\">关闭</button></div>"
         "<div class=\"modal-body\" id=\"pvBody\"></div></div></div>");
+
+    if (cfg->allow_power_control) {
+        sb_append_str(out,
+            "<script>async function powerAction(action){"
+            "const label=action==='restart'?'重启':'关机';"
+            "if(!confirm('确定要远程'+label+'这台主机吗？操作将在 5 秒后执行。'))return;"
+            "const r=await fetch('/api/power?action='+action,{method:'POST',headers:{'X-CFFS-Power-Confirm':'power-control'}});"
+            "const j=await r.json();if(!j.ok){alert(j.error||'操作失败');return;}"
+            "alert('命令已提交，主机将在 5 秒后'+label+'。');}"
+            "</script>");
+    }
 
     /* Client JS: Instant filter, mkdir, delete, preview, and 20MB auto-chunked upload */
     sb_append_str(out, "<script>\nconst CUR_PATH = \"");

@@ -15,6 +15,7 @@ typedef struct {
     char query[CFFS_MAX_PATH];    /* Raw query string after '?' */
     char auth_header[512];
     char range_header[256];
+    char power_confirm_header[64];
     uint64_t content_length;
 
     /* Buffered body tail read together with headers */

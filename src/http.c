@@ -113,6 +113,8 @@ int http_read_request_headers(sock_t client, http_request_t *req) {
             snprintf(req->range_header, sizeof(req->range_header), "%s", hval);
         } else if (strncasecmp_c(hname, "Content-Length", 15) == 0) {
             req->content_length = (uint64_t)strtoull(hval, NULL, 10);
+        } else if (strncasecmp_c(hname, "X-CFFS-Power-Confirm", 20) == 0) {
+            snprintf(req->power_confirm_header, sizeof(req->power_confirm_header), "%s", hval);
         }
     }
 

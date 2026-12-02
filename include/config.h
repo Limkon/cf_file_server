@@ -23,6 +23,7 @@ typedef struct {
     bool allow_mkdir;
     bool allow_delete;
     bool allow_web_mount;
+    bool allow_power_control;
 
     /* Windows desktop application settings. */
     bool start_with_windows;
