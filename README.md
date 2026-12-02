@@ -52,9 +52,10 @@ cf_file_server/
 ## 获取与编译方式
 
 ### 方式 A：直接从本仓库 GitHub Actions 下载编译好的 `.exe`（免装编译器）
-代码推送后，GitHub Actions（`Build CF File Server` 工作流）会自动编译好 Windows 64位程序：
+代码推送或提交 Pull Request 后，GitHub Actions（`Online Build and Code Audit` 工作流）会自动执行严格编译、Cppcheck 与 CodeQL 安全审计，并生成 Linux / Windows 64 位程序：
 1. 打开本仓库 GitHub 页面的 **Actions** 标签页。
-2. 点进最新一次 **Build CF File Server** 运行记录，在底部 **Artifacts** 下载 **`cf_file_server-windows-x64`** 压缩包解压即可直接使用！
+2. 点进最新一次 **Online Build and Code Audit** 运行记录，在底部 **Artifacts** 下载 **`cf_file_server-windows-x64`** 或 **`cf_file_server-linux-x64`** 即可使用（产物保留 14 天）。
+3. 也可以在 Actions 页面选择该工作流并点击 **Run workflow** 手动触发在线编译与审计。
 
 ### 方式 B：在本地自己编译
 - **Windows**：装有 MinGW-w64 (`gcc`) 或 Visual Studio (`Developer Command Prompt`)，直接双击运行 **`build_win.bat`**，即可生成 `cf_file_server.exe` 和 `cf_file_server_bg.exe`。
