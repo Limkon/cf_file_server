@@ -70,7 +70,7 @@ Set-ExecutionPolicy -Scope Process Bypass
 .\scripts\install-cloudflared-autostart.ps1
 ```
 
-脚本会隐藏输入 Tunnel Token，优先安装并检测官方 Windows 服务；若服务未在限定时间内进入 `Running`，会自动禁用故障服务，并改用具有 SYSTEM 权限、开机触发和失败重启能力的计划任务兜底。脚本不会输出 Token。
+脚本会隐藏输入 Tunnel Token，依次尝试官方 Windows 服务、SYSTEM 开机计划任务；如果 Windows Event Log、Task Scheduler 等系统组件异常导致两者均失败，最终会配置不依赖这些组件的当前用户注册表登录启动，并通过隐藏的 VBS 启动器避免命令行窗口。可使用 `-ForceUserLogonFallback` 直接采用最后一种方式（需要用户登录 Windows）。脚本不会输出 Token。
 
 ### 方式 B：在本地自己编译
 - **Windows**：装有 MinGW-w64 (`gcc`) 或 Visual Studio (`Developer Command Prompt`)，直接双击运行 **`build_win.bat`**，即可生成唯一的 `cf_file_server.exe`。
