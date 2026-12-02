@@ -18,6 +18,7 @@ void config_init_defaults(server_config_t *cfg) {
     cfg->allow_delete = false;
     cfg->allow_web_mount = true;
     cfg->start_with_windows = true;
+    cfg->show_tray_icon = true;
     cfg->hotkey_modifiers = 0x0001 | 0x0002; /* MOD_ALT | MOD_CONTROL */
     cfg->hotkey_vk = 'F';
     cffs_mutex_init(&cfg->lock);
@@ -143,6 +144,7 @@ int config_save(server_config_t *cfg) {
         "[app]\n"
         "# Windows UI: 开机启动与显示/隐藏窗口的全局快捷键\n"
         "start_with_windows = %d\n"
+        "show_tray_icon = %d\n"
         "hotkey_modifiers = %d\n"
         "hotkey_vk = %d\n\n"
         "[mounts]\n"
@@ -158,6 +160,7 @@ int config_save(server_config_t *cfg) {
         cfg->allow_delete ? 1 : 0,
         cfg->allow_web_mount ? 1 : 0,
         cfg->start_with_windows ? 1 : 0,
+        cfg->show_tray_icon ? 1 : 0,
         cfg->hotkey_modifiers,
         cfg->hotkey_vk
     );
@@ -249,6 +252,8 @@ int config_load_or_create(server_config_t *cfg, const char *path) {
         } else if (strcmp(section, "app") == 0) {
             if (strcmp(key, "start_with_windows") == 0) {
                 cfg->start_with_windows = parse_bool(val);
+            } else if (strcmp(key, "show_tray_icon") == 0) {
+                cfg->show_tray_icon = parse_bool(val);
             } else if (strcmp(key, "hotkey_modifiers") == 0) {
                 cfg->hotkey_modifiers = atoi(val);
             } else if (strcmp(key, "hotkey_vk") == 0) {
