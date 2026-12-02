@@ -10,16 +10,16 @@ static const char *COMMON_CSS =
     "*{box-sizing:border-box}"
     "body{margin:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;"
     "background:#f3f5f9;color:#1e293b;line-height:1.5}"
-    ".wrap{max-width:1080px;margin:0 auto;padding:18px 14px 48px}"
+    ".wrap{width:100%;max-width:1200px;margin:0 auto;padding:clamp(8px,2vw,20px) clamp(8px,2vw,18px) clamp(28px,5vw,52px)}"
     ".topbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;"
     "background:#fff;padding:14px 18px;border-radius:12px;box-shadow:0 2px 10px rgba(15,23,42,.05);margin-bottom:14px}"
-    ".brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:18px;color:#0f172a;text-decoration:none}"
+    ".brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:clamp(16px,2vw,18px);color:#0f172a;text-decoration:none;min-width:0}"
     ".crumbs{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:14px;background:#fff;padding:10px 16px;"
     "border-radius:10px;box-shadow:0 1px 6px rgba(15,23,42,.04);margin-bottom:14px}"
     ".crumbs a{color:#2563eb;text-decoration:none;font-weight:500}.crumbs a:hover{text-decoration:underline}"
     ".crumbs span.sep{color:#94a3b8}"
-    ".toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}"
-    "input[type=text]{padding:8px 12px;border:1px solid #cbd5e1;border-radius:8px;font-size:14px;outline:none}"
+    ".toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;max-width:100%}"
+    "input[type=text]{max-width:100%;min-width:0;padding:8px 12px;border:1px solid #cbd5e1;border-radius:8px;font-size:14px;outline:none}"
     "input[type=text]:focus{border-color:#2563eb}"
     ".btn{display:inline-flex;align-items:center;gap:5px;padding:8px 13px;border-radius:8px;border:none;"
     "font-size:13px;font-weight:600;cursor:pointer;text-decoration:none;background:#e2e8f0;color:#1e293b;transition:.15s}"
@@ -27,7 +27,7 @@ static const char *COMMON_CSS =
     ".btn-primary{background:#2563eb;color:#fff}"
     ".btn-danger{background:#fee2e2;color:#dc2626}"
     ".card{background:#fff;border-radius:12px;box-shadow:0 2px 10px rgba(15,23,42,.05);overflow:hidden}"
-    ".grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:14px}"
+    ".grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:clamp(10px,1.5vw,14px)}"
     ".drive-card{background:#fff;border-radius:12px;padding:16px 18px;box-shadow:0 2px 10px rgba(15,23,42,.05);"
     "display:flex;flex-direction:column;justify-content:space-between;gap:10px;border:1px solid #e2e8f0;transition:.15s}"
     ".drive-card:hover{border-color:#93c5fd;transform:translateY(-1px)}"
@@ -53,7 +53,8 @@ static const char *COMMON_CSS =
     ".modal-body video,.modal-body img,.modal-body iframe{max-width:100%;max-height:72vh}";
 
 static const char *MOBILE_CSS =
-    "@media(max-width:640px){"
+    "@media(max-width:960px) and (min-width:769px){th,td{padding:10px 9px}.hide-sm{display:none}.toolbar{max-width:70%}}"
+    "@media(max-width:768px){"
     "body{background:#eef2f7}.wrap{padding:8px 8px 28px}.topbar{padding:12px;border-radius:10px;gap:10px}"
     ".brand{width:100%;font-size:17px}.toolbar{width:100%;display:grid;grid-template-columns:1fr 1fr;gap:8px}"
     ".toolbar input[type=text]{grid-column:1/-1;width:100%;min-width:0}.toolbar .btn,.toolbar button{justify-content:center;width:100%;padding:9px 8px}"
@@ -70,12 +71,15 @@ static const char *MOBILE_CSS =
     "tbody tr.frow td:nth-child(2)::before{content:'大小: ';color:#94a3b8}"
     "tbody tr.frow td:last-child{grid-column:2;grid-row:2;padding:0}.fname{font-size:14px}"
     ".actions{justify-content:flex-end;flex-wrap:wrap}.actions .btn{padding:6px 10px;font-size:12px}"
-    "#progBox{padding:10px 12px}.modal{padding:8px}.modal-box{padding:12px;max-height:94vh}.modal-body{min-height:140px}"
-    "}";
+    "#progBox{padding:10px 12px}.modal{padding:max(6px,env(safe-area-inset-top)) 6px max(6px,env(safe-area-inset-bottom))}"
+    ".modal-box{padding:12px;max-height:94dvh}.modal-body{min-height:140px}"
+    "}"
+    "@media(max-width:420px){.toolbar{grid-template-columns:1fr}.toolbar input[type=text]{grid-column:1}.actions{gap:4px}"
+    ".actions .btn{padding:6px 8px}.drive-card>div:last-child{flex-wrap:wrap;gap:8px}.modal-head{gap:8px}}";
 
 static void append_html_head(strbuf_t *sb, const char *title) {
     sb_append_str(sb, "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
-                      "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+                      "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">"
                       "<title>");
     sb_append_html_escaped(sb, title);
     sb_append_str(sb, "</title><style>");
