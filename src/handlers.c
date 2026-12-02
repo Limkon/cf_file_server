@@ -1,0 +1,375 @@
+#include "handlers.h"
+#include "auth.h"
+#include "path_guard.h"
+#include "render.h"
+#include "util.h"
+
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static void send_json_ok(sock_t client) {
+    http_send_json(client, 200, "{\"ok\":true}");
+}
+
+static void send_json_err(sock_t client, int status, const char *err_msg) {
+    strbuf_t sb;
+    sb_init(&sb, 256);
+    sb_append_str(&sb, "{\"ok\":false,\"error\":\"");
+    sb_append_json_escaped(&sb, err_msg ? err_msg : "操作失败");
+    sb_append_str(&sb, "\"}");
+    http_send_json(client, status, sb.data);
+    sb_free(&sb);
+}
+
+static void handle_file_stream(sock_t client, const http_request_t *req,
+                               const char *real_path, uint64_t file_size, bool is_head) {
+    const char *slash = strrchr(real_path, PATH_SEP_CHAR);
+    const char *fname = slash ? (slash + 1) : real_path;
+    const char *mime = guess_mime_type(fname);
+
+    char dl_flag[16] = {0};
+    bool force_dl = (query_get_param(req->query, "dl", dl_flag, sizeof(dl_flag)) == 0 &&
+                     strcmp(dl_flag, "1") == 0);
+
+    strbuf_t disp;
+    sb_init(&disp, 256);
+    sb_append_str(&disp, "Accept-Ranges: bytes\r\nContent-Disposition: ");
+    sb_append_str(&disp, force_dl ? "attachment" : "inline");
+    sb_append_str(&disp, "; filename*=UTF-8''");
+    sb_append_url_encoded_path(&disp, fname);
+    sb_append_str(&disp, "\r\n");
+
+    uint64_t start = 0;
+    uint64_t end = (file_size > 0) ? (file_size - 1) : 0;
+    bool partial = false;
+
+    if (req->range_header[0] != '\0' && file_size > 0) {
+        int rrc = parse_http_range(req->range_header, file_size, &start, &end);
+        if (rrc == -2) {
+            char cr[128];
+            snprintf(cr, sizeof(cr), "Content-Range: bytes */%" PRIu64 "\r\n", file_size);
+            http_send_response(client, 416, "Range Not Satisfiable", "text/plain", cr, "", 0);
+            sb_free(&disp);
+            return;
+        } else if (rrc == 0) {
+            partial = true;
+            sb_appendf(&disp, "Content-Range: bytes %" PRIu64 "-%" PRIu64 "/%" PRIu64 "\r\n",
+                       start, end, file_size);
+        }
+    }
+
+    uint64_t send_len = (file_size == 0) ? 0 : (end - start + 1);
+
+    FILE *fp = NULL;
+    if (!is_head && send_len > 0) {
+        fp = fs_fopen_utf8(real_path, "rb");
+        if (!fp) {
+            sb_free(&disp);
+            http_send_error(client, 403, "Forbidden", "无法读取文件（可能没有权限或文件正在被独占）");
+            return;
+        }
+        if (start > 0 && fs_fseek64(fp, start, SEEK_SET) != 0) {
+            fclose(fp);
+            sb_free(&disp);
+            http_send_error(client, 500, "Internal Server Error", "文件定位失败");
+            return;
+        }
+    }
+
+    char hdr[2048];
+    int hn = snprintf(hdr, sizeof(hdr),
+        "HTTP/1.1 %d %s\r\n"
+        "Content-Type: %s\r\n"
+        "Content-Length: %" PRIu64 "\r\n"
+        "Connection: close\r\n"
+        "%s"
+        "\r\n",
+        partial ? 206 : 200,
+        partial ? "Partial Content" : "OK",
+        mime,
+        send_len,
+        disp.data
+    );
+    sb_free(&disp);
+
+    if (hn <= 0 || (size_t)hn >= sizeof(hdr) || http_send_all(client, hdr, (size_t)hn) != 0) {
+        if (fp) fclose(fp);
+        return;
+    }
+
+    if (fp) {
+        size_t buf_sz = 65536;
+        unsigned char *buf = (unsigned char *)malloc(buf_sz);
+        if (buf) {
+            uint64_t remain = send_len;
+            while (remain > 0) {
+                size_t want = (remain < buf_sz) ? (size_t)remain : buf_sz;
+                size_t got = fread(buf, 1, want, fp);
+                if (got == 0) break;
+                if (http_send_all(client, buf, got) != 0) break;
+                remain -= got;
+            }
+            free(buf);
+        }
+        fclose(fp);
+    }
+}
+
+static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_t *req) {
+    if (!cfg->allow_upload) {
+        send_json_err(client, 403, "当前配置已禁用上传功能");
+        return;
+    }
+
+    char vpath[CFFS_MAX_PATH] = {0};
+    char fname[CFFS_MAX_NAME] = {0};
+    char off_str[64] = {0};
+    if (query_get_param(req->query, "path", vpath, sizeof(vpath)) != 0 ||
+        query_get_param(req->query, "name", fname, sizeof(fname)) != 0) {
+        send_json_err(client, 400, "缺少 path 或 name 参数");
+        return;
+    }
+
+    uint64_t offset = 0;
+    if (query_get_param(req->query, "offset", off_str, sizeof(off_str)) == 0) {
+        offset = (uint64_t)strtoull(off_str, NULL, 10);
+    }
+
+    resolved_path_t dir_res;
+    if (path_guard_resolve(cfg, vpath, &dir_res) != 0 || dir_res.is_virtual_root) {
+        send_json_err(client, 403, "目标目录无效或禁止在根目录直接上传");
+        return;
+    }
+
+    fs_info_t dst_st;
+    if (fs_stat_utf8(dir_res.real_path, &dst_st) != 0 || !dst_st.is_dir) {
+        send_json_err(client, 404, "目标文件夹不存在");
+        return;
+    }
+
+    char target_real[CFFS_MAX_PATH];
+    if (path_guard_join_child(cfg, &dir_res, fname, target_real, sizeof(target_real)) != 0) {
+        send_json_err(client, 400, "文件名包含非法字符");
+        return;
+    }
+
+    FILE *fp = NULL;
+    if (offset == 0) {
+        fp = fs_fopen_utf8(target_real, "wb");
+    } else {
+        fp = fs_fopen_utf8(target_real, "r+b");
+        if (fp && fs_fseek64(fp, offset, SEEK_SET) != 0) {
+            fclose(fp);
+            fp = NULL;
+        }
+    }
+
+    if (!fp) {
+        send_json_err(client, 500, "无法写入目标文件（请检查磁盘权限或空间）");
+        return;
+    }
+
+    size_t buf_sz = 65536;
+    unsigned char *buf = (unsigned char *)malloc(buf_sz);
+    if (!buf) {
+        fclose(fp);
+        send_json_err(client, 500, "内存分配失败");
+        return;
+    }
+
+    uint64_t remain = req->content_length;
+    bool write_ok = true;
+    while (remain > 0) {
+        size_t want = (remain < buf_sz) ? (size_t)remain : buf_sz;
+        int n = http_read_body_chunk(client, req, buf, want);
+        if (n <= 0) {
+            write_ok = false;
+            break;
+        }
+        if (fwrite(buf, 1, (size_t)n, fp) != (size_t)n) {
+            write_ok = false;
+            break;
+        }
+        remain -= (uint64_t)n;
+    }
+
+    free(buf);
+    fclose(fp);
+
+    if (!write_ok) {
+        send_json_err(client, 500, "文件分片写入中断或磁盘已满");
+        return;
+    }
+    send_json_ok(client);
+}
+
+static void handle_api_mkdir(server_config_t *cfg, sock_t client, const http_request_t *req) {
+    if (!cfg->allow_mkdir) {
+        send_json_err(client, 403, "当前配置已禁用新建文件夹");
+        return;
+    }
+    char vpath[CFFS_MAX_PATH] = {0};
+    char name[CFFS_MAX_NAME] = {0};
+    if (query_get_param(req->query, "path", vpath, sizeof(vpath)) != 0 ||
+        query_get_param(req->query, "name", name, sizeof(name)) != 0) {
+        send_json_err(client, 400, "参数不完整");
+        return;
+    }
+
+    resolved_path_t dir_res;
+    if (path_guard_resolve(cfg, vpath, &dir_res) != 0 || dir_res.is_virtual_root) {
+        send_json_err(client, 403, "目标路径无效");
+        return;
+    }
+
+    char child_real[CFFS_MAX_PATH];
+    if (path_guard_join_child(cfg, &dir_res, name, child_real, sizeof(child_real)) != 0) {
+        send_json_err(client, 400, "文件夹名称不合法");
+        return;
+    }
+
+    if (fs_mkdir_utf8(child_real) != 0) {
+        send_json_err(client, 500, "新建文件夹失败（可能同名目录已存在或无权限）");
+        return;
+    }
+    send_json_ok(client);
+}
+
+static void handle_api_delete(server_config_t *cfg, sock_t client, const http_request_t *req) {
+    if (!cfg->allow_delete) {
+        send_json_err(client, 403, "当前配置已禁用删除功能（可在 config.ini 开启 allow_delete = 1）");
+        return;
+    }
+    char vpath[CFFS_MAX_PATH] = {0};
+    if (query_get_param(req->query, "path", vpath, sizeof(vpath)) != 0) {
+        send_json_err(client, 400, "缺少 path 参数");
+        return;
+    }
+
+    resolved_path_t res;
+    if (path_guard_resolve(cfg, vpath, &res) != 0 || res.is_virtual_root || res.is_mount_root) {
+        send_json_err(client, 403, "不允许删除挂载根目录");
+        return;
+    }
+
+    if (fs_remove_utf8(res.real_path) != 0) {
+        send_json_err(client, 500, "删除失败（若为文件夹，需先清空内部文件）");
+        return;
+    }
+    send_json_ok(client);
+}
+
+static void handle_api_mounts(server_config_t *cfg, sock_t client, const http_request_t *req) {
+    if (!cfg->allow_web_mount) {
+        send_json_err(client, 403, "当前配置已锁定在线挂载修改");
+        return;
+    }
+
+    char action[32] = {0};
+    char name[128] = {0};
+    if (query_get_param(req->query, "action", action, sizeof(action)) != 0 ||
+        query_get_param(req->query, "name", name, sizeof(name)) != 0) {
+        send_json_err(client, 400, "参数不完整");
+        return;
+    }
+
+    if (strcmp(action, "add") == 0) {
+        char dpath[CFFS_MAX_PATH] = {0};
+        if (query_get_param(req->query, "path", dpath, sizeof(dpath)) != 0) {
+            send_json_err(client, 400, "缺少本机路径参数");
+            return;
+        }
+        char err[256] = {0};
+        if (config_add_mount(cfg, name, dpath, err, sizeof(err)) != 0) {
+            send_json_err(client, 400, err);
+            return;
+        }
+        config_save(cfg);
+        send_json_ok(client);
+    } else if (strcmp(action, "remove") == 0) {
+        if (config_remove_mount(cfg, name) != 0) {
+            send_json_err(client, 404, "未找到该挂载项");
+            return;
+        }
+        config_save(cfg);
+        send_json_ok(client);
+    } else {
+        send_json_err(client, 400, "未知操作");
+    }
+}
+
+void handle_http_request(server_config_t *cfg, sock_t client, http_request_t *req) {
+    if (!auth_check_request(cfg, req)) {
+        auth_send_challenge(client);
+        return;
+    }
+
+    /* API Routes */
+    if (strcmp(req->method, "POST") == 0) {
+        if (strcmp(req->path, "/api/upload") == 0) {
+            handle_api_upload(cfg, client, req);
+            return;
+        }
+        if (strcmp(req->path, "/api/mkdir") == 0) {
+            handle_api_mkdir(cfg, client, req);
+            return;
+        }
+        if (strcmp(req->path, "/api/delete") == 0) {
+            handle_api_delete(cfg, client, req);
+            return;
+        }
+        if (strcmp(req->path, "/api/mounts") == 0) {
+            handle_api_mounts(cfg, client, req);
+            return;
+        }
+        send_json_err(client, 404, "未知接口");
+        return;
+    }
+
+    bool is_head = (strcmp(req->method, "HEAD") == 0);
+    if (strcmp(req->method, "GET") != 0 && !is_head) {
+        http_send_error(client, 405, "Method Not Allowed", "不支持的请求方法");
+        return;
+    }
+
+    if (strcmp(req->path, "/favicon.ico") == 0) {
+        http_send_response(client, 204, "No Content", "image/x-icon", NULL, NULL, 0);
+        return;
+    }
+
+    resolved_path_t res;
+    int rc = path_guard_resolve(cfg, req->path, &res);
+    if (rc == -2) {
+        http_send_error(client, 403, "Forbidden", "检测到非法路径越界访问，已拦截");
+        return;
+    }
+    if (rc != 0) {
+        http_send_error(client, 404, "Not Found", "请求的目录或挂载点不存在");
+        return;
+    }
+
+    if (res.is_virtual_root) {
+        strbuf_t html;
+        render_virtual_root_html(cfg, &html);
+        http_send_html(client, 200, html.data, is_head ? 0 : html.len);
+        sb_free(&html);
+        return;
+    }
+
+    fs_info_t st;
+    if (fs_stat_utf8(res.real_path, &st) != 0 || !st.exists) {
+        http_send_error(client, 404, "Not Found", "目标文件或文件夹不存在");
+        return;
+    }
+
+    if (st.is_dir) {
+        strbuf_t html;
+        render_directory_html(cfg, &res, &html);
+        http_send_html(client, 200, html.data, is_head ? 0 : html.len);
+        sb_free(&html);
+    } else {
+        handle_file_stream(client, req, res.real_path, st.size, is_head);
+    }
+}

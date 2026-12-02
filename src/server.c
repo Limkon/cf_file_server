@@ -1,0 +1,115 @@
+#include "server.h"
+#include "handlers.h"
+#include "http.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct {
+    server_config_t *cfg;
+    sock_t client;
+} client_worker_t;
+
+static void client_worker_fn(void *arg) {
+    client_worker_t *w = (client_worker_t *)arg;
+    sock_t client = w->client;
+    server_config_t *cfg = w->cfg;
+    free(w);
+
+    sock_set_timeouts(client, 30000);
+
+    http_request_t *req = (http_request_t *)malloc(sizeof(*req));
+    if (req) {
+        if (http_read_request_headers(client, req) == 0) {
+            handle_http_request(cfg, client, req);
+        }
+        free(req);
+    }
+
+    sock_close(client);
+}
+
+int server_run_forever(server_config_t *cfg) {
+    sock_t listen_fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (listen_fd == INVALID_SOCK) {
+        fprintf(stderr, "[错误] 无法创建监听套接字\n");
+        return -1;
+    }
+
+    int opt = 1;
+#ifdef _WIN32
+    /* On Windows use SO_EXCLUSIVEADDRUSE or omit SO_REUSEADDR so port conflicts are caught cleanly */
+    setsockopt(listen_fd, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&opt, sizeof(opt));
+#else
+    setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+#endif
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((uint16_t)cfg->port);
+    if (inet_pton(AF_INET, cfg->bind_addr, &addr.sin_addr) != 1) {
+        fprintf(stderr, "[错误] 无效的监听 IP 地址: %s\n", cfg->bind_addr);
+        sock_close(listen_fd);
+        return -1;
+    }
+
+    if (bind(listen_fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        fprintf(stderr, "[错误] 无法绑定 %s:%d（端口可能已被占用）\n", cfg->bind_addr, cfg->port);
+        sock_close(listen_fd);
+        return -1;
+    }
+
+    if (listen(listen_fd, 64) != 0) {
+        fprintf(stderr, "[错误] listen() 失败\n");
+        sock_close(listen_fd);
+        return -1;
+    }
+
+    printf("============================================================\n");
+    printf("  %s 已启动!\n", cfg->title);
+    printf("  本地访问地址   : http://%s:%d\n", cfg->bind_addr, cfg->port);
+    printf("  Cloudflare路由 : 类型选 [HTTP]  ->  URL 填 [%s:%d]\n", cfg->bind_addr, cfg->port);
+    printf("  当前配置文件   : %s\n", cfg->config_file);
+    if (cfg->password[0] != '\0') {
+        printf("  登录账号       : %s  (密码见 config.ini)\n", cfg->username);
+    } else {
+        printf("  登录验证       : 未开启密码保护 (建议在 config.ini 设置 password)\n");
+    }
+    printf("  已挂载目录数   : %d 个\n", cfg->mount_count);
+    for (int i = 0; i < cfg->mount_count; i++) {
+        printf("    - /%s  =>  %s\n", cfg->mounts[i].name, cfg->mounts[i].raw_path);
+    }
+    printf("============================================================\n");
+    fflush(stdout);
+
+    while (1) {
+        struct sockaddr_in caddr;
+#ifdef _WIN32
+        int clen = sizeof(caddr);
+#else
+        socklen_t clen = sizeof(caddr);
+#endif
+        sock_t client = accept(listen_fd, (struct sockaddr *)&caddr, &clen);
+        if (client == INVALID_SOCK) {
+            continue;
+        }
+
+        client_worker_t *w = (client_worker_t *)malloc(sizeof(*w));
+        if (!w) {
+            sock_close(client);
+            continue;
+        }
+        w->cfg = cfg;
+        w->client = client;
+
+        if (cffs_thread_detach_spawn(client_worker_fn, w) != 0) {
+            free(w);
+            sock_close(client);
+        }
+    }
+
+    sock_close(listen_fd);
+    return 0;
+}

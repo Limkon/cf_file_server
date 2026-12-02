@@ -1,1 +1,83 @@
-# hkjh
+# CF File Server（专为 Cloudflare Tunnel 设计的纯 C 轻量多盘/目录访问服务）
+
+纯 C11 模块化编写，**零第三方库依赖**（Windows 原生调用 `Winsock2` + `Win32 WideChar API`），编译后仅约 **60KB~90KB 单文件 `.exe`**，内存占用不足 2MB。
+
+专为 **Cloudflare Tunnel 内网穿透 + 浏览器域名直连** 场景打造：无需建软链接，自由将 `C:\`、`D:\`、`Y:\`（含 ImDisk 内存盘）或任意指定文件夹加入网页访问。
+
+---
+
+## 核心特性
+
+- **多盘/多目录虚拟挂载**：支持在 `config.ini`、命令行 `--add`，或**直接在网页端点击「+ 添加访问目录 / 磁盘」**动态添加本机任意盘符与目录。
+- **原生 UTF-8 / 中文路径与超大文件支持**：底层全量使用 Windows 宽字符 API 与 64 位文件偏移（`_fseeki64`），完美支持中文文件名及 4GB/几十 GB 以上大文件。
+- **自动 20MB 分片上传（突破 Cloudflare 100MB 限制）**：支持多选或拖拽文件到网页上传，前端自动按 20MB 切片传输，绕开 Cloudflare 免费版单次请求 100MB 限制。
+- **流媒体拖拽播放 (`HTTP 206 Range`)**：内置视频、音频、图片在线预览弹窗，支持手机/电脑浏览器直接拖动进度条观看本机视频。
+- **严格防目录穿越保护**：基于 `GetFullPathNameW` 规范化绝对路径前缀边界校验，彻底拦截 `..`、`:`（NTFS 数据流）等越权访问。
+- **双版本可执行文件**：同时生成带日志的控制台版（`cf_file_server.exe`）与**无黑框静默后台版**（`cf_file_server_bg.exe`）。
+
+---
+
+## 模块结构
+
+```text
+cf_file_server/
+├── include/
+│   ├── platform.h      # 跨平台 Socket / 线程 / 64位 UTF-8 文件系统抽象层
+│   ├── util.h          # 动态字符串缓冲、URL编解码、Base64、MIME、Range解析
+│   ├── config.h        # INI 配置读写与线程安全动态目录挂载管理
+│   ├── path_guard.h    # 虚拟路径映射与目录穿越安全边界校验
+│   ├── http.h          # HTTP/1.1 请求头解析、流式 Body 读取与响应封装
+│   ├── auth.h          # HTTP Basic Auth 账号密码认证（防时序侧信道比对）
+│   ├── render.h        # 手机/电脑自适应中文 Web UI 与分片上传前端渲染
+│   ├── handlers.h      # 路由分发（目录浏览、Range文件流、分片上传、在线挂载API）
+│   └── server.h        # 多线程 TCP 监听服务
+├── src/
+│   ├── platform.c
+│   ├── util.c
+│   ├── config.c
+│   ├── path_guard.c
+│   ├── http.c
+│   ├── auth.c
+│   ├── render.c
+│   ├── handlers.c
+│   ├── server.c
+│   └── main.c          # CLI 参数解析与控制台/无窗口双入口
+├── config.example.ini  # 配置文件模板
+├── Makefile            # Linux / MinGW Make 构建脚本
+└── build_win.bat       # Windows 一键编译脚本（支持 MinGW GCC 或 MSVC cl）
+```
+
+---
+
+## 获取与编译方式
+
+### 方式 A：直接从本仓库 GitHub Actions 下载编译好的 `.exe`（免装编译器）
+代码推送后，GitHub Actions（`Build CF File Server` 工作流）会自动编译好 Windows 64位程序：
+1. 打开本仓库 GitHub 页面的 **Actions** 标签页。
+2. 点进最新一次 **Build CF File Server** 运行记录，在底部 **Artifacts** 下载 **`cf_file_server-windows-x64`** 压缩包解压即可直接使用！
+
+### 方式 B：在本地自己编译
+- **Windows**：装有 MinGW-w64 (`gcc`) 或 Visual Studio (`Developer Command Prompt`)，直接双击运行 **`build_win.bat`**，即可生成 `cf_file_server.exe` 和 `cf_file_server_bg.exe`。
+- **Linux / POSIX**：进入 `cf_file_server` 目录执行 `make`。
+
+---
+
+## 快速使用与搭配 Cloudflare 穿透
+
+1. **首次运行**：
+   双击运行 `cf_file_server.exe`，程序会自动扫描本机存在的盘符（`C:\`、`D:\`、`Y:\` 等）并在同目录生成 **`config.ini`**，默认监听 **`127.0.0.1:8080`**。
+2. **修改密码与目录**：
+   - 打开同目录生成的 `config.ini`，将 `password = admin123456` 修改为你自己的强密码，重启程序生效。
+   - 想增加特定文件夹？可以直接在网页右上角点 **「+ 添加访问目录 / 磁盘」**，或在 `config.ini` 的 `[mounts]` 下添加一行（如 `电影 = E:\Movies`），或执行：
+     ```bat
+     cf_file_server.exe --add 电影=E:\Movies
+     ```
+3. **Cloudflare 隧道绑定域名**：
+   进入 Cloudflare Zero Trust ➔ **Tunnels** ➔ **添加路由** ➔ 选择 **【已发布的应用程序】**：
+   - **子域**：填 `pan`（例如 `pan.example.com`）
+   - **域**：选择你的域名
+   - **服务类型**：选 **`HTTP`**
+   - **URL**：填 **`127.0.0.1:8080`**
+   保存后，手机或任意电脑浏览器打开 `https://pan.你的域名` 输入账号密码即可直接访问各盘文件！
+4. **开机无黑框后台自启**：
+   测试无误后关闭控制台窗口，按 `Win + R` 输入 `shell:startup` 打开启动目录，把 **`cf_file_server_bg.exe` 的快捷方式** 放进去即可开机静默运行（会自动读取原程序同目录下的 `config.ini`）。

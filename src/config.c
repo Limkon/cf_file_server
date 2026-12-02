@@ -1,0 +1,245 @@
+#include "config.h"
+#include "util.h"
+
+#include <ctype.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+void config_init_defaults(server_config_t *cfg) {
+    memset(cfg, 0, sizeof(*cfg));
+    snprintf(cfg->bind_addr, sizeof(cfg->bind_addr), "127.0.0.1");
+    cfg->port = 8080;
+    snprintf(cfg->title, sizeof(cfg->title), "私有文件中心");
+    snprintf(cfg->username, sizeof(cfg->username), "admin");
+    snprintf(cfg->password, sizeof(cfg->password), "admin123456");
+    cfg->allow_upload = true;
+    cfg->allow_mkdir = true;
+    cfg->allow_delete = false;
+    cfg->allow_web_mount = true;
+    cffs_mutex_init(&cfg->lock);
+}
+
+void config_destroy(server_config_t *cfg) {
+    if (!cfg) return;
+    cffs_mutex_destroy(&cfg->lock);
+}
+
+static bool parse_bool(const char *v) {
+    if (!v) return false;
+    return (strcmp(v, "1") == 0 ||
+            strcmp(v, "true") == 0 ||
+            strcmp(v, "TRUE") == 0 ||
+            strcmp(v, "yes") == 0 ||
+            strcmp(v, "on") == 0);
+}
+
+static int add_mount_unlocked(server_config_t *cfg, const char *name, const char *dir_path,
+                              bool require_exists, char *err_buf, size_t err_sz) {
+    if (!is_valid_single_name(name)) {
+        if (err_buf) snprintf(err_buf, err_sz, "目录别名不合法（不能包含 / \\ : * ? 等特殊符号）");
+        return -1;
+    }
+    if (!dir_path || *dir_path == '\0') {
+        if (err_buf) snprintf(err_buf, err_sz, "物理目录路径不能为空");
+        return -1;
+    }
+
+    if (require_exists) {
+        fs_info_t st;
+        if (fs_stat_utf8(dir_path, &st) != 0 || !st.exists || !st.is_dir) {
+            if (err_buf) snprintf(err_buf, err_sz, "目标路径不存在或不是文件夹: %s", dir_path);
+            return -1;
+        }
+    }
+
+    char canon[CFFS_MAX_PATH];
+    if (fs_canonicalize_utf8(dir_path, canon, sizeof(canon)) != 0) {
+        if (require_exists) {
+            if (err_buf) snprintf(err_buf, err_sz, "无法解析规范路径: %s", dir_path);
+            return -1;
+        }
+        snprintf(canon, sizeof(canon), "%s", dir_path);
+    }
+
+    /* Update existing mount if alias matches */
+    for (int i = 0; i < cfg->mount_count; i++) {
+        if (strcmp(cfg->mounts[i].name, name) == 0) {
+            snprintf(cfg->mounts[i].raw_path, sizeof(cfg->mounts[i].raw_path), "%s", dir_path);
+            snprintf(cfg->mounts[i].real_root, sizeof(cfg->mounts[i].real_root), "%s", canon);
+            return 0;
+        }
+    }
+
+    if (cfg->mount_count >= CFFS_MAX_MOUNTS) {
+        if (err_buf) snprintf(err_buf, err_sz, "挂载目录数量已达上限 (%d)", CFFS_MAX_MOUNTS);
+        return -1;
+    }
+
+    mount_entry_t *m = &cfg->mounts[cfg->mount_count++];
+    snprintf(m->name, sizeof(m->name), "%s", name);
+    snprintf(m->raw_path, sizeof(m->raw_path), "%s", dir_path);
+    snprintf(m->real_root, sizeof(m->real_root), "%s", canon);
+    return 0;
+}
+
+int config_add_mount(server_config_t *cfg, const char *name, const char *dir_path, char *err_buf, size_t err_sz) {
+    cffs_mutex_lock(&cfg->lock);
+    int rc = add_mount_unlocked(cfg, name, dir_path, true, err_buf, err_sz);
+    cffs_mutex_unlock(&cfg->lock);
+    return rc;
+}
+
+int config_remove_mount(server_config_t *cfg, const char *name) {
+    cffs_mutex_lock(&cfg->lock);
+    int found = -1;
+    for (int i = 0; i < cfg->mount_count; i++) {
+        if (strcmp(cfg->mounts[i].name, name) == 0) {
+            found = i;
+            break;
+        }
+    }
+    if (found >= 0) {
+        for (int i = found; i + 1 < cfg->mount_count; i++) {
+            cfg->mounts[i] = cfg->mounts[i + 1];
+        }
+        cfg->mount_count--;
+    }
+    cffs_mutex_unlock(&cfg->lock);
+    return (found >= 0) ? 0 : -1;
+}
+
+int config_save(server_config_t *cfg) {
+    if (!cfg || cfg->config_file[0] == '\0') return -1;
+    cffs_mutex_lock(&cfg->lock);
+
+    FILE *fp = fs_fopen_utf8(cfg->config_file, "wb");
+    if (!fp) {
+        cffs_mutex_unlock(&cfg->lock);
+        return -1;
+    }
+
+    fprintf(fp,
+        "# ============================================================\n"
+        "# Cloudflare Tunnel 轻量私有文件服务配置文件 (UTF-8 编码)\n"
+        "# Cloudflare 路由填写: 类型 HTTP -> URL %s:%d\n"
+        "# ============================================================\n\n"
+        "[server]\n"
+        "# 监听地址 (搭配本机 cloudflared 强烈建议保持 127.0.0.1，安全免防火墙弹窗)\n"
+        "bind = %s\n"
+        "port = %d\n"
+        "title = %s\n\n"
+        "# 访问账号与密码 (强烈建议修改默认密码！若 password 留空则不设密码)\n"
+        "username = %s\n"
+        "password = %s\n\n"
+        "# 功能开关 (1 = 开启, 0 = 关闭)\n"
+        "allow_upload = %d\n"
+        "allow_mkdir = %d\n"
+        "allow_delete = %d\n"
+        "allow_web_mount = %d\n\n"
+        "[mounts]\n"
+        "# 格式: 显示名称 = 本地磁盘或文件夹路径 (支持添加多个盘或任意子目录)\n",
+        cfg->bind_addr, cfg->port,
+        cfg->bind_addr,
+        cfg->port,
+        cfg->title,
+        cfg->username,
+        cfg->password,
+        cfg->allow_upload ? 1 : 0,
+        cfg->allow_mkdir ? 1 : 0,
+        cfg->allow_delete ? 1 : 0,
+        cfg->allow_web_mount ? 1 : 0
+    );
+
+    for (int i = 0; i < cfg->mount_count; i++) {
+        fprintf(fp, "%s = %s\n", cfg->mounts[i].name, cfg->mounts[i].raw_path);
+    }
+
+    fclose(fp);
+    cffs_mutex_unlock(&cfg->lock);
+    return 0;
+}
+
+static void populate_initial_mounts(server_config_t *cfg) {
+#ifdef _WIN32
+    /* Auto-detect existing Windows drive letters on first run */
+    const char *candidates[] = { "C", "D", "E", "F", "Y" };
+    for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
+        char root[8];
+        char alias[32];
+        snprintf(root, sizeof(root), "%s:\\", candidates[i]);
+        fs_info_t st;
+        if (fs_stat_utf8(root, &st) == 0 && st.exists && st.is_dir) {
+            snprintf(alias, sizeof(alias), "%s盘", candidates[i]);
+            add_mount_unlocked(cfg, alias, root, false, NULL, 0);
+        }
+    }
+#else
+    char cwd[CFFS_MAX_PATH];
+    if (platform_get_exe_dir(cwd, sizeof(cwd)) == 0) {
+        add_mount_unlocked(cfg, "默认目录", cwd, false, NULL, 0);
+    }
+#endif
+}
+
+int config_load_or_create(server_config_t *cfg, const char *path) {
+    snprintf(cfg->config_file, sizeof(cfg->config_file), "%s", path);
+
+    FILE *fp = fs_fopen_utf8(path, "rb");
+    if (!fp) {
+        populate_initial_mounts(cfg);
+        return config_save(cfg);
+    }
+
+    char section[64] = "server";
+    char line[2560];
+    while (fgets(line, sizeof(line), fp) != NULL) {
+        char *s = str_trim(line);
+        if (*s == '\0' || *s == '#' || *s == ';') continue;
+
+        if (*s == '[') {
+            char *end = strchr(s, ']');
+            if (end) {
+                *end = '\0';
+                char *sec = str_trim(s + 1);
+                snprintf(section, sizeof(section), "%s", sec);
+            }
+            continue;
+        }
+
+        char *eq = strchr(s, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        char *key = str_trim(s);
+        char *val = str_trim(eq + 1);
+        if (*key == '\0') continue;
+
+        if (strcmp(section, "server") == 0) {
+            if (strcmp(key, "bind") == 0) {
+                snprintf(cfg->bind_addr, sizeof(cfg->bind_addr), "%s", val);
+            } else if (strcmp(key, "port") == 0) {
+                int p = atoi(val);
+                if (p > 0 && p <= 65535) cfg->port = p;
+            } else if (strcmp(key, "title") == 0) {
+                snprintf(cfg->title, sizeof(cfg->title), "%s", val);
+            } else if (strcmp(key, "username") == 0) {
+                snprintf(cfg->username, sizeof(cfg->username), "%s", val);
+            } else if (strcmp(key, "password") == 0) {
+                snprintf(cfg->password, sizeof(cfg->password), "%s", val);
+            } else if (strcmp(key, "allow_upload") == 0) {
+                cfg->allow_upload = parse_bool(val);
+            } else if (strcmp(key, "allow_mkdir") == 0) {
+                cfg->allow_mkdir = parse_bool(val);
+            } else if (strcmp(key, "allow_delete") == 0) {
+                cfg->allow_delete = parse_bool(val);
+            } else if (strcmp(key, "allow_web_mount") == 0) {
+                cfg->allow_web_mount = parse_bool(val);
+            }
+        } else if (strcmp(section, "mounts") == 0) {
+            add_mount_unlocked(cfg, key, val, false, NULL, 0);
+        }
+    }
+
+    fclose(fp);
+    return 0;
+}
