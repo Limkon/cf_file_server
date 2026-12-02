@@ -45,6 +45,7 @@
 #define ID_SERVICE_STATUS 318
 #define ID_SERVICE_INSTALL 319
 #define ID_SERVICE_REMOVE 320
+#define ID_DOWNLOAD 321
 
 static server_config_t g_cfg;
 static HWND g_hwnd;
@@ -183,6 +184,7 @@ static void save_settings(void) {
     get_text(ID_USER, g_cfg.username, sizeof(g_cfg.username));
     get_text(ID_PASS, g_cfg.password, sizeof(g_cfg.password));
     g_cfg.allow_upload = IsDlgButtonChecked(g_hwnd, ID_UPLOAD) == BST_CHECKED;
+    g_cfg.allow_download = IsDlgButtonChecked(g_hwnd, ID_DOWNLOAD) == BST_CHECKED;
     g_cfg.allow_mkdir = IsDlgButtonChecked(g_hwnd, ID_MKDIR) == BST_CHECKED;
     g_cfg.allow_delete = IsDlgButtonChecked(g_hwnd, ID_DELETE) == BST_CHECKED;
     g_cfg.allow_web_mount = IsDlgButtonChecked(g_hwnd, ID_WEBMOUNT) == BST_CHECKED;
@@ -245,10 +247,11 @@ static void create_controls(void) {
     label(L"登录密码:", 20, 130, 80); control(L"EDIT", L"", WS_BORDER | ES_PASSWORD | ES_AUTOHSCROLL, 105, 126, 315, 24, ID_PASS);
 
     label(L"功能权限:", 20, 174, 80);
-    control(L"BUTTON", L"上传", BS_AUTOCHECKBOX, 105, 170, 65, 24, ID_UPLOAD);
-    control(L"BUTTON", L"新建目录", BS_AUTOCHECKBOX, 170, 170, 90, 24, ID_MKDIR);
-    control(L"BUTTON", L"删除", BS_AUTOCHECKBOX, 265, 170, 65, 24, ID_DELETE);
-    control(L"BUTTON", L"网页挂载", BS_AUTOCHECKBOX, 335, 170, 90, 24, ID_WEBMOUNT);
+    control(L"BUTTON", L"上传", BS_AUTOCHECKBOX, 105, 170, 55, 24, ID_UPLOAD);
+    control(L"BUTTON", L"下载", BS_AUTOCHECKBOX, 160, 170, 55, 24, ID_DOWNLOAD);
+    control(L"BUTTON", L"新建目录", BS_AUTOCHECKBOX, 215, 170, 82, 24, ID_MKDIR);
+    control(L"BUTTON", L"删除", BS_AUTOCHECKBOX, 297, 170, 55, 24, ID_DELETE);
+    control(L"BUTTON", L"网页挂载", BS_AUTOCHECKBOX, 352, 170, 78, 24, ID_WEBMOUNT);
     label(L"远程控制:", 20, 210, 80);
     control(L"BUTTON", L"允许关机 / 重启", BS_AUTOCHECKBOX, 105, 206, 145, 24, ID_POWER);
     label(L"系统服务:", 20, 246, 80);
@@ -293,6 +296,7 @@ static void create_controls(void) {
     char port[16]; snprintf(port, sizeof(port), "%d", g_cfg.port); set_text(ID_PORT, port);
     set_text(ID_TITLE, g_cfg.title); set_text(ID_USER, g_cfg.username); set_text(ID_PASS, g_cfg.password);
     CheckDlgButton(g_hwnd, ID_UPLOAD, g_cfg.allow_upload ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_hwnd, ID_DOWNLOAD, g_cfg.allow_download ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_hwnd, ID_MKDIR, g_cfg.allow_mkdir ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_hwnd, ID_DELETE, g_cfg.allow_delete ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_hwnd, ID_WEBMOUNT, g_cfg.allow_web_mount ? BST_CHECKED : BST_UNCHECKED);
