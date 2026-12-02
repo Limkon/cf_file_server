@@ -72,7 +72,8 @@ static int install_service(void) {
         SERVICE_WIN32_OWN_PROCESS, SERVICE_AUTO_START, SERVICE_ERROR_NORMAL,
         command, NULL, NULL, NULL, L"LocalSystem", NULL);
     if (!service && GetLastError() == ERROR_SERVICE_EXISTS) {
-        service = OpenServiceW(scm, SERVICE_CHANGE_CONFIG | SERVICE_QUERY_STATUS | SERVICE_START);
+        service = OpenServiceW(scm, SERVICE_NAME,
+                               SERVICE_CHANGE_CONFIG | SERVICE_QUERY_STATUS | SERVICE_START);
         if (service) ChangeServiceConfigW(service, SERVICE_NO_CHANGE, SERVICE_AUTO_START,
             SERVICE_NO_CHANGE, command, NULL, NULL, NULL, L"LocalSystem", NULL, SERVICE_DISPLAY);
     }
