@@ -10,19 +10,16 @@ SRCS := src/platform.c \
         src/render.c \
         src/handlers.c \
         src/server.c \
+        src/win_ui.c \
         src/main.c
 
 ifeq ($(OS),Windows_NT)
-    TARGET    := cf_file_server.exe
-    TARGET_BG := cf_file_server_bg.exe
-    LDFLAGS   := -lws2_32 -lshell32 -s
-all: $(TARGET) $(TARGET_BG)
+    TARGET  := cf_file_server.exe
+    LDFLAGS := -lws2_32 -lshell32 -lcomctl32 -s
+all: $(TARGET)
 
 $(TARGET): $(SRCS)
-	$(CC) $(CFLAGS) $(SRCS) -o $(TARGET) $(LDFLAGS)
-
-$(TARGET_BG): $(SRCS)
-	$(CC) $(CFLAGS) -DCFFS_WIN_GUI -mwindows $(SRCS) -o $(TARGET_BG) $(LDFLAGS)
+	$(CC) $(CFLAGS) -DCFFS_WIN_GUI -mwindows $(SRCS) -o $(TARGET) $(LDFLAGS)
 
 clean:
 	del /Q /F *.exe *.o 2>nul || exit 0

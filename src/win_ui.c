@@ -1,0 +1,304 @@
+#ifdef _WIN32
+
+#include "win_ui.h"
+#include "config.h"
+#include "platform.h"
+#include "server.h"
+
+#include <commctrl.h>
+#include <shellapi.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define APP_CLASS L"CFFileServerWindow"
+#define APP_TITLE L"CF File Server 配置"
+#define WM_TRAY (WM_APP + 1)
+#define HOTKEY_ID 100
+#define TRAY_ID 101
+#define ID_SAVE 200
+#define ID_BROWSER 201
+#define ID_CONFIG 202
+#define ID_HIDE 203
+#define ID_EXIT 204
+#define ID_BIND 300
+#define ID_PORT 301
+#define ID_TITLE 302
+#define ID_USER 303
+#define ID_PASS 304
+#define ID_UPLOAD 305
+#define ID_MKDIR 306
+#define ID_DELETE 307
+#define ID_WEBMOUNT 308
+#define ID_STARTUP 309
+#define ID_CTRL 310
+#define ID_ALT 311
+#define ID_SHIFT 312
+#define ID_WIN 313
+#define ID_KEY 314
+
+static server_config_t g_cfg;
+static HWND g_hwnd;
+static NOTIFYICONDATAW g_tray;
+static HANDLE g_instance_mutex;
+
+static void utf8_to_wide(const char *src, wchar_t *dst, int cap) {
+    if (!src || MultiByteToWideChar(CP_UTF8, 0, src, -1, dst, cap) <= 0) dst[0] = L'\0';
+}
+
+static void wide_to_utf8(const wchar_t *src, char *dst, int cap) {
+    if (!src || WideCharToMultiByte(CP_UTF8, 0, src, -1, dst, cap, NULL, NULL) <= 0) dst[0] = '\0';
+}
+
+static void set_text(int id, const char *value) {
+    wchar_t text[2048];
+    utf8_to_wide(value, text, (int)(sizeof(text) / sizeof(text[0])));
+    SetDlgItemTextW(g_hwnd, id, text);
+}
+
+static void get_text(int id, char *out, int cap) {
+    wchar_t text[2048];
+    GetDlgItemTextW(g_hwnd, id, text, (int)(sizeof(text) / sizeof(text[0])));
+    wide_to_utf8(text, out, cap);
+}
+
+static int startup_set(bool enabled) {
+    HKEY key;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+                      0, KEY_SET_VALUE, &key) != ERROR_SUCCESS) return -1;
+    LONG rc;
+    if (enabled) {
+        wchar_t exe[MAX_PATH];
+        GetModuleFileNameW(NULL, exe, MAX_PATH);
+        wchar_t command[MAX_PATH + 4];
+        swprintf(command, MAX_PATH + 4, L"\"%ls\"", exe);
+        rc = RegSetValueExW(key, L"CFFileServer", 0, REG_SZ, (const BYTE *)command,
+                            (DWORD)((wcslen(command) + 1) * sizeof(wchar_t)));
+    } else {
+        rc = RegDeleteValueW(key, L"CFFileServer");
+        if (rc == ERROR_FILE_NOT_FOUND) rc = ERROR_SUCCESS;
+    }
+    RegCloseKey(key);
+    return rc == ERROR_SUCCESS ? 0 : -1;
+}
+
+static UINT hotkey_mods(void) {
+    UINT mods = MOD_NOREPEAT;
+    if (IsDlgButtonChecked(g_hwnd, ID_CTRL) == BST_CHECKED) mods |= MOD_CONTROL;
+    if (IsDlgButtonChecked(g_hwnd, ID_ALT) == BST_CHECKED) mods |= MOD_ALT;
+    if (IsDlgButtonChecked(g_hwnd, ID_SHIFT) == BST_CHECKED) mods |= MOD_SHIFT;
+    if (IsDlgButtonChecked(g_hwnd, ID_WIN) == BST_CHECKED) mods |= MOD_WIN;
+    return mods;
+}
+
+static int selected_key(void) {
+    int index = (int)SendDlgItemMessageW(g_hwnd, ID_KEY, CB_GETCURSEL, 0, 0);
+    if (index < 0) return 'F';
+    return (int)SendDlgItemMessageW(g_hwnd, ID_KEY, CB_GETITEMDATA, (WPARAM)index, 0);
+}
+
+static bool register_hotkey_from_ui(void) {
+    UnregisterHotKey(g_hwnd, HOTKEY_ID);
+    return RegisterHotKey(g_hwnd, HOTKEY_ID, hotkey_mods(), (UINT)selected_key()) != 0;
+}
+
+static void show_window(void) {
+    ShowWindow(g_hwnd, SW_SHOW);
+    SetForegroundWindow(g_hwnd);
+}
+
+static void add_tray(void) {
+    memset(&g_tray, 0, sizeof(g_tray));
+    g_tray.cbSize = sizeof(g_tray);
+    g_tray.hWnd = g_hwnd;
+    g_tray.uID = TRAY_ID;
+    g_tray.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    g_tray.uCallbackMessage = WM_TRAY;
+    g_tray.hIcon = LoadIconW(NULL, IDI_APPLICATION);
+    wcscpy(g_tray.szTip, L"CF File Server");
+    Shell_NotifyIconW(NIM_ADD, &g_tray);
+}
+
+static void open_browser(void) {
+    wchar_t url[256];
+    swprintf(url, 256, L"http://%hs:%d", g_cfg.bind_addr, g_cfg.port);
+    ShellExecuteW(g_hwnd, L"open", url, NULL, NULL, SW_SHOWNORMAL);
+}
+
+static void open_config(void) {
+    wchar_t path[CFFS_MAX_PATH];
+    utf8_to_wide(g_cfg.config_file, path, CFFS_MAX_PATH);
+    ShellExecuteW(g_hwnd, L"open", L"notepad.exe", path, NULL, SW_SHOWNORMAL);
+}
+
+static void save_settings(void) {
+    char port_text[32];
+    get_text(ID_BIND, g_cfg.bind_addr, sizeof(g_cfg.bind_addr));
+    get_text(ID_PORT, port_text, sizeof(port_text));
+    int port = atoi(port_text);
+    if (port < 1 || port > 65535) {
+        MessageBoxW(g_hwnd, L"端口必须在 1 到 65535 之间。", APP_TITLE, MB_ICONERROR);
+        return;
+    }
+    g_cfg.port = port;
+    get_text(ID_TITLE, g_cfg.title, sizeof(g_cfg.title));
+    get_text(ID_USER, g_cfg.username, sizeof(g_cfg.username));
+    get_text(ID_PASS, g_cfg.password, sizeof(g_cfg.password));
+    g_cfg.allow_upload = IsDlgButtonChecked(g_hwnd, ID_UPLOAD) == BST_CHECKED;
+    g_cfg.allow_mkdir = IsDlgButtonChecked(g_hwnd, ID_MKDIR) == BST_CHECKED;
+    g_cfg.allow_delete = IsDlgButtonChecked(g_hwnd, ID_DELETE) == BST_CHECKED;
+    g_cfg.allow_web_mount = IsDlgButtonChecked(g_hwnd, ID_WEBMOUNT) == BST_CHECKED;
+    g_cfg.start_with_windows = IsDlgButtonChecked(g_hwnd, ID_STARTUP) == BST_CHECKED;
+    g_cfg.hotkey_modifiers = (int)(hotkey_mods() & ~MOD_NOREPEAT);
+    g_cfg.hotkey_vk = selected_key();
+
+    if (!register_hotkey_from_ui()) {
+        MessageBoxW(g_hwnd, L"快捷键已被其他程序占用，请换一个组合。", APP_TITLE, MB_ICONERROR);
+        return;
+    }
+    if (config_save(&g_cfg) != 0 || startup_set(g_cfg.start_with_windows) != 0) {
+        MessageBoxW(g_hwnd, L"保存失败，请检查配置文件或注册表权限。", APP_TITLE, MB_ICONERROR);
+        return;
+    }
+    MessageBoxW(g_hwnd, L"配置已保存。监听地址或端口的修改将在下次启动时生效。", APP_TITLE, MB_OK | MB_ICONINFORMATION);
+}
+
+static HWND control(const wchar_t *cls, const wchar_t *text, DWORD style,
+                    int x, int y, int w, int h, int id) {
+    return CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style,
+                           x, y, w, h, g_hwnd, (HMENU)(INT_PTR)id,
+                           GetModuleHandleW(NULL), NULL);
+}
+
+static void label(const wchar_t *text, int x, int y, int w) {
+    control(L"STATIC", text, 0, x, y, w, 22, 0);
+}
+
+static void create_controls(void) {
+    label(L"监听地址", 20, 22, 80); control(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL, 105, 18, 145, 24, ID_BIND);
+    label(L"端口", 270, 22, 45); control(L"EDIT", L"", WS_BORDER | ES_NUMBER, 315, 18, 80, 24, ID_PORT);
+    label(L"页面标题", 20, 58, 80); control(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL, 105, 54, 290, 24, ID_TITLE);
+    label(L"用户名", 20, 94, 80); control(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL, 105, 90, 290, 24, ID_USER);
+    label(L"密码", 20, 130, 80); control(L"EDIT", L"", WS_BORDER | ES_PASSWORD | ES_AUTOHSCROLL, 105, 126, 290, 24, ID_PASS);
+
+    control(L"BUTTON", L"允许上传", BS_AUTOCHECKBOX, 20, 170, 95, 24, ID_UPLOAD);
+    control(L"BUTTON", L"允许建目录", BS_AUTOCHECKBOX, 120, 170, 105, 24, ID_MKDIR);
+    control(L"BUTTON", L"允许删除", BS_AUTOCHECKBOX, 230, 170, 95, 24, ID_DELETE);
+    control(L"BUTTON", L"允许网页挂载", BS_AUTOCHECKBOX, 330, 170, 125, 24, ID_WEBMOUNT);
+    control(L"BUTTON", L"开机自动启动（当前用户）", BS_AUTOCHECKBOX, 20, 205, 220, 24, ID_STARTUP);
+
+    label(L"显示/隐藏快捷键", 20, 247, 115);
+    control(L"BUTTON", L"Ctrl", BS_AUTOCHECKBOX, 140, 243, 55, 24, ID_CTRL);
+    control(L"BUTTON", L"Alt", BS_AUTOCHECKBOX, 198, 243, 50, 24, ID_ALT);
+    control(L"BUTTON", L"Shift", BS_AUTOCHECKBOX, 250, 243, 60, 24, ID_SHIFT);
+    control(L"BUTTON", L"Win", BS_AUTOCHECKBOX, 312, 243, 55, 24, ID_WIN);
+    HWND combo = control(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 370, 241, 80, 200, ID_KEY);
+    for (int c = 'A'; c <= 'Z'; c++) {
+        wchar_t s[2] = {(wchar_t)c, 0};
+        int i = (int)SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)s);
+        SendMessageW(combo, CB_SETITEMDATA, i, c);
+        if (c == g_cfg.hotkey_vk) SendMessageW(combo, CB_SETCURSEL, i, 0);
+    }
+    for (int n = 1; n <= 12; n++) {
+        wchar_t s[5]; swprintf(s, 5, L"F%d", n);
+        int i = (int)SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)s);
+        SendMessageW(combo, CB_SETITEMDATA, i, VK_F1 + n - 1);
+        if (VK_F1 + n - 1 == g_cfg.hotkey_vk) SendMessageW(combo, CB_SETCURSEL, i, 0);
+    }
+    if (SendMessageW(combo, CB_GETCURSEL, 0, 0) == CB_ERR) SendMessageW(combo, CB_SETCURSEL, 5, 0);
+
+    control(L"BUTTON", L"保存配置", BS_DEFPUSHBUTTON, 20, 295, 100, 32, ID_SAVE);
+    control(L"BUTTON", L"打开网页", 0, 130, 295, 100, 32, ID_BROWSER);
+    control(L"BUTTON", L"高级配置", 0, 240, 295, 100, 32, ID_CONFIG);
+    control(L"BUTTON", L"隐藏到托盘", 0, 350, 295, 105, 32, ID_HIDE);
+    label(L"关闭窗口只会隐藏程序。双击托盘图标或按快捷键可重新显示。", 20, 345, 440);
+
+    set_text(ID_BIND, g_cfg.bind_addr);
+    char port[16]; snprintf(port, sizeof(port), "%d", g_cfg.port); set_text(ID_PORT, port);
+    set_text(ID_TITLE, g_cfg.title); set_text(ID_USER, g_cfg.username); set_text(ID_PASS, g_cfg.password);
+    CheckDlgButton(g_hwnd, ID_UPLOAD, g_cfg.allow_upload ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_hwnd, ID_MKDIR, g_cfg.allow_mkdir ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_hwnd, ID_DELETE, g_cfg.allow_delete ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_hwnd, ID_WEBMOUNT, g_cfg.allow_web_mount ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_hwnd, ID_STARTUP, g_cfg.start_with_windows ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_hwnd, ID_CTRL, (g_cfg.hotkey_modifiers & MOD_CONTROL) ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_hwnd, ID_ALT, (g_cfg.hotkey_modifiers & MOD_ALT) ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_hwnd, ID_SHIFT, (g_cfg.hotkey_modifiers & MOD_SHIFT) ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_hwnd, ID_WIN, (g_cfg.hotkey_modifiers & MOD_WIN) ? BST_CHECKED : BST_UNCHECKED);
+
+}
+
+static void server_thread(void *unused) { (void)unused; server_run_forever(&g_cfg); }
+
+static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+        case WM_COMMAND:
+            switch (LOWORD(wp)) {
+                case ID_SAVE: save_settings(); break;
+                case ID_BROWSER: open_browser(); break;
+                case ID_CONFIG: open_config(); break;
+                case ID_HIDE: ShowWindow(hwnd, SW_HIDE); break;
+                case ID_EXIT: DestroyWindow(hwnd); break;
+            }
+            return 0;
+        case WM_HOTKEY:
+            if (wp == HOTKEY_ID) { if (IsWindowVisible(hwnd)) ShowWindow(hwnd, SW_HIDE); else show_window(); }
+            return 0;
+        case WM_TRAY:
+            if (lp == WM_LBUTTONDBLCLK) show_window();
+            if (lp == WM_RBUTTONUP) {
+                HMENU menu = CreatePopupMenu();
+                AppendMenuW(menu, MF_STRING, ID_BROWSER, L"打开网页");
+                AppendMenuW(menu, MF_STRING, ID_CONFIG, L"显示配置");
+                AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+                AppendMenuW(menu, MF_STRING, ID_EXIT, L"退出");
+                POINT p; GetCursorPos(&p); SetForegroundWindow(hwnd);
+                TrackPopupMenu(menu, TPM_RIGHTBUTTON, p.x, p.y, 0, hwnd, NULL);
+                DestroyMenu(menu);
+            }
+            return 0;
+        case WM_CLOSE: ShowWindow(hwnd, SW_HIDE); return 0;
+        case WM_DESTROY:
+            UnregisterHotKey(hwnd, HOTKEY_ID);
+            Shell_NotifyIconW(NIM_DELETE, &g_tray);
+            PostQuitMessage(0); return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+int win_ui_run(void) {
+    g_instance_mutex = CreateMutexW(NULL, TRUE, L"Local\\CFFileServerSingleInstance");
+    if (!g_instance_mutex || GetLastError() == ERROR_ALREADY_EXISTS) {
+        MessageBoxW(NULL, L"CF File Server 已经在运行，请查看系统托盘。", APP_TITLE, MB_OK | MB_ICONINFORMATION);
+        return 0;
+    }
+    if (platform_init() != 0) return 1;
+    config_init_defaults(&g_cfg);
+    char dir[CFFS_MAX_PATH], path[CFFS_MAX_PATH];
+    if (platform_get_exe_dir(dir, sizeof(dir)) == 0) snprintf(path, sizeof(path), "%s\\config.ini", dir);
+    else snprintf(path, sizeof(path), "config.ini");
+    config_load_or_create(&g_cfg, path);
+    startup_set(g_cfg.start_with_windows);
+
+    WNDCLASSW wc = {0};
+    wc.lpfnWndProc = window_proc; wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = APP_CLASS; wc.hIcon = LoadIconW(NULL, IDI_APPLICATION);
+    wc.hCursor = LoadCursorW(NULL, IDC_ARROW); wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+    RegisterClassW(&wc);
+    g_hwnd = CreateWindowExW(0, APP_CLASS, APP_TITLE, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+                              CW_USEDEFAULT, CW_USEDEFAULT, 490, 420, NULL, NULL, wc.hInstance, NULL);
+    if (!g_hwnd) return 1;
+    create_controls(); add_tray();
+    if (!register_hotkey_from_ui()) MessageBoxW(g_hwnd, L"默认快捷键被占用，请在配置窗口中修改。", APP_TITLE, MB_ICONWARNING);
+    cffs_thread_detach_spawn(server_thread, NULL);
+    ShowWindow(g_hwnd, SW_SHOW); UpdateWindow(g_hwnd);
+
+    MSG msg;
+    while (GetMessageW(&msg, NULL, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessageW(&msg); }
+    config_destroy(&g_cfg); platform_cleanup();
+    if (g_instance_mutex) CloseHandle(g_instance_mutex);
+    return (int)msg.wParam;
+}
+#else
+typedef int cffs_win_ui_not_available;
+#endif

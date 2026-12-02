@@ -24,6 +24,11 @@ typedef struct {
     bool allow_delete;
     bool allow_web_mount;
 
+    /* Windows desktop application settings. */
+    bool start_with_windows;
+    int hotkey_modifiers;
+    int hotkey_vk;
+
     cffs_mutex_t lock;
     mount_entry_t mounts[CFFS_MAX_MOUNTS];
     int mount_count;

@@ -3,15 +3,12 @@ chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
 
-set "SRCS=src\platform.c src\util.c src\config.c src\path_guard.c src\http.c src\auth.c src\render.c src\handlers.c src\server.c src\main.c"
+set "SRCS=src\platform.c src\util.c src\config.c src\path_guard.c src\http.c src\auth.c src\render.c src\handlers.c src\server.c src\win_ui.c src\main.c"
 
 where gcc >nul 2>&1
 if %errorlevel% equ 0 (
     echo [编译] 检测到 MinGW GCC，正在编译...
-    gcc -O2 -Wall -Wextra -std=gnu11 -Iinclude %SRCS% -o cf_file_server.exe -lws2_32 -lshell32 -s
-    if %errorlevel% neq 0 goto :FAIL
-
-    gcc -O2 -Wall -Wextra -std=gnu11 -DCFFS_WIN_GUI -mwindows -Iinclude %SRCS% -o cf_file_server_bg.exe -lws2_32 -lshell32 -s
+    gcc -O2 -Wall -Wextra -std=gnu11 -DCFFS_WIN_GUI -mwindows -Iinclude %SRCS% -o cf_file_server.exe -lws2_32 -lshell32 -lcomctl32 -s
     if %errorlevel% neq 0 goto :FAIL
     goto :DONE
 )
@@ -19,10 +16,7 @@ if %errorlevel% equ 0 (
 where cl >nul 2>&1
 if %errorlevel% equ 0 (
     echo [编译] 检测到 MSVC cl.exe，正在编译...
-    cl /nologo /O2 /W3 /utf-8 /D_CRT_SECURE_NO_WARNINGS /Iinclude %SRCS% /Fe:cf_file_server.exe ws2_32.lib shell32.lib
-    if %errorlevel% neq 0 goto :FAIL
-
-    cl /nologo /O2 /W3 /utf-8 /D_CRT_SECURE_NO_WARNINGS /DCFFS_WIN_GUI /Iinclude %SRCS% /Fe:cf_file_server_bg.exe ws2_32.lib shell32.lib user32.lib /link /SUBSYSTEM:WINDOWS
+    cl /nologo /O2 /W3 /utf-8 /D_CRT_SECURE_NO_WARNINGS /DCFFS_WIN_GUI /Iinclude %SRCS% /Fe:cf_file_server.exe ws2_32.lib shell32.lib user32.lib comctl32.lib /link /SUBSYSTEM:WINDOWS
     if %errorlevel% neq 0 goto :FAIL
     del /q *.obj >nul 2>&1
     goto :DONE
@@ -35,9 +29,8 @@ exit /b 1
 
 :DONE
 echo.
-echo [成功] 编译完成！已生成两个单文件程序：
-echo   1. cf_file_server.exe     - 控制台版（首次运行建议打开它查看状态并自动生成 config.ini）
-echo   2. cf_file_server_bg.exe  - 静默后台版（无黑框窗口，适合放进 shell:startup 开机自启）
+echo [成功] 编译完成！已生成 cf_file_server.exe
+echo 程序包含原生配置窗口、系统托盘、可自定义快捷键和开机启动开关。
 pause
 exit /b 0
 

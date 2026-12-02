@@ -17,6 +17,9 @@ void config_init_defaults(server_config_t *cfg) {
     cfg->allow_mkdir = true;
     cfg->allow_delete = false;
     cfg->allow_web_mount = true;
+    cfg->start_with_windows = true;
+    cfg->hotkey_modifiers = 0x0001 | 0x0002; /* MOD_ALT | MOD_CONTROL */
+    cfg->hotkey_vk = 'F';
     cffs_mutex_init(&cfg->lock);
 }
 
@@ -137,6 +140,11 @@ int config_save(server_config_t *cfg) {
         "allow_mkdir = %d\n"
         "allow_delete = %d\n"
         "allow_web_mount = %d\n\n"
+        "[app]\n"
+        "# Windows UI: 开机启动与显示/隐藏窗口的全局快捷键\n"
+        "start_with_windows = %d\n"
+        "hotkey_modifiers = %d\n"
+        "hotkey_vk = %d\n\n"
         "[mounts]\n"
         "# 格式: 显示名称 = 本地磁盘或文件夹路径 (支持添加多个盘或任意子目录)\n",
         cfg->bind_addr, cfg->port,
@@ -148,7 +156,10 @@ int config_save(server_config_t *cfg) {
         cfg->allow_upload ? 1 : 0,
         cfg->allow_mkdir ? 1 : 0,
         cfg->allow_delete ? 1 : 0,
-        cfg->allow_web_mount ? 1 : 0
+        cfg->allow_web_mount ? 1 : 0,
+        cfg->start_with_windows ? 1 : 0,
+        cfg->hotkey_modifiers,
+        cfg->hotkey_vk
     );
 
     for (int i = 0; i < cfg->mount_count; i++) {
@@ -234,6 +245,15 @@ int config_load_or_create(server_config_t *cfg, const char *path) {
                 cfg->allow_delete = parse_bool(val);
             } else if (strcmp(key, "allow_web_mount") == 0) {
                 cfg->allow_web_mount = parse_bool(val);
+            }
+        } else if (strcmp(section, "app") == 0) {
+            if (strcmp(key, "start_with_windows") == 0) {
+                cfg->start_with_windows = parse_bool(val);
+            } else if (strcmp(key, "hotkey_modifiers") == 0) {
+                cfg->hotkey_modifiers = atoi(val);
+            } else if (strcmp(key, "hotkey_vk") == 0) {
+                int key_code = atoi(val);
+                if (key_code > 0 && key_code <= 255) cfg->hotkey_vk = key_code;
             }
         } else if (strcmp(section, "mounts") == 0) {
             add_mount_unlocked(cfg, key, val, false, NULL, 0);

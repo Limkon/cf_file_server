@@ -13,7 +13,7 @@
 - **自动 20MB 分片上传（突破 Cloudflare 100MB 限制）**：支持多选或拖拽文件到网页上传，前端自动按 20MB 切片传输，绕开 Cloudflare 免费版单次请求 100MB 限制。
 - **流媒体拖拽播放 (`HTTP 206 Range`)**：内置视频、音频、图片在线预览弹窗，支持手机/电脑浏览器直接拖动进度条观看本机视频。
 - **严格防目录穿越保护**：基于 `GetFullPathNameW` 规范化绝对路径前缀边界校验，彻底拦截 `..`、`:`（NTFS 数据流）等越权访问。
-- **双版本可执行文件**：同时生成带日志的控制台版（`cf_file_server.exe`）与**无黑框静默后台版**（`cf_file_server_bg.exe`）。
+- **单文件 Windows 桌面程序**：仅生成 `cf_file_server.exe`，内置原生配置窗口和系统托盘；窗口可隐藏，并可通过自定义全局快捷键重新显示。
 
 ---
 
@@ -41,7 +41,8 @@ cf_file_server/
 │   ├── render.c
 │   ├── handlers.c
 │   ├── server.c
-│   └── main.c          # CLI 参数解析与控制台/无窗口双入口
+│   ├── win_ui.c        # Windows 原生配置窗口、托盘、全局快捷键与开机启动
+│   └── main.c          # CLI / Windows GUI 入口
 ├── config.example.ini  # 配置文件模板
 ├── Makefile            # Linux / MinGW Make 构建脚本
 └── build_win.bat       # Windows 一键编译脚本（支持 MinGW GCC 或 MSVC cl）
@@ -58,7 +59,7 @@ cf_file_server/
 3. 也可以在 Actions 页面选择该工作流并点击 **Run workflow** 手动触发在线编译与审计。
 
 ### 方式 B：在本地自己编译
-- **Windows**：装有 MinGW-w64 (`gcc`) 或 Visual Studio (`Developer Command Prompt`)，直接双击运行 **`build_win.bat`**，即可生成 `cf_file_server.exe` 和 `cf_file_server_bg.exe`。
+- **Windows**：装有 MinGW-w64 (`gcc`) 或 Visual Studio (`Developer Command Prompt`)，直接双击运行 **`build_win.bat`**，即可生成唯一的 `cf_file_server.exe`。
 - **Linux / POSIX**：进入 `cf_file_server` 目录执行 `make`。
 
 ---
@@ -80,5 +81,5 @@ cf_file_server/
    - **服务类型**：选 **`HTTP`**
    - **URL**：填 **`127.0.0.1:8080`**
    保存后，手机或任意电脑浏览器打开 `https://pan.你的域名` 输入账号密码即可直接访问各盘文件！
-4. **开机无黑框后台自启**：
-   测试无误后关闭控制台窗口，按 `Win + R` 输入 `shell:startup` 打开启动目录，把 **`cf_file_server_bg.exe` 的快捷方式** 放进去即可开机静默运行（会自动读取原程序同目录下的 `config.ini`）。
+4. **配置窗口、快捷键与开机启动**：
+   Windows 首次运行会显示原生配置窗口并常驻系统托盘。关闭窗口只会隐藏 UI，双击托盘图标或按默认快捷键 **`Ctrl + Alt + F`** 可重新显示；快捷键可在窗口中修改。程序默认勾选“开机自动启动（当前用户）”，无需管理员权限，也可随时取消。
