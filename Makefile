@@ -14,12 +14,17 @@ SRCS := src/platform.c \
         src/main.c
 
 ifeq ($(OS),Windows_NT)
-    TARGET  := cf_file_server.exe
-    LDFLAGS := -lws2_32 -lshell32 -lcomctl32 -s
+    TARGET   := cf_file_server.exe
+    RES_OBJ  := app-resource.o
+    WINDRES  ?= windres
+    LDFLAGS  := -lws2_32 -lshell32 -lcomctl32 -s
 all: $(TARGET)
 
-$(TARGET): $(SRCS)
-	$(CC) $(CFLAGS) -DCFFS_WIN_GUI -mwindows $(SRCS) -o $(TARGET) $(LDFLAGS)
+$(RES_OBJ): resources/resource.rc resources/app.ico include/resource.h
+	$(WINDRES) -Iinclude resources/resource.rc -O coff -o $(RES_OBJ)
+
+$(TARGET): $(SRCS) $(RES_OBJ)
+	$(CC) $(CFLAGS) -DCFFS_WIN_GUI -mwindows $(SRCS) $(RES_OBJ) -o $(TARGET) $(LDFLAGS)
 
 clean:
 	del /Q /F *.exe *.o 2>nul || exit 0

@@ -4,6 +4,7 @@
 #include "config.h"
 #include "platform.h"
 #include "server.h"
+#include "resource.h"
 
 #include <commctrl.h>
 #include <shellapi.h>
@@ -135,7 +136,7 @@ static void add_tray(void) {
     g_tray.uID = TRAY_ID;
     g_tray.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_tray.uCallbackMessage = WM_TRAY;
-    g_tray.hIcon = LoadIconW(NULL, IDI_APPLICATION);
+    g_tray.hIcon = LoadIconW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(IDI_APPICON));
     wcscpy(g_tray.szTip, L"私有文件服务助手");
     Shell_NotifyIconW(NIM_ADD, &g_tray);
 }
@@ -234,8 +235,8 @@ static void create_controls(void) {
     control(L"BUTTON", L"打开服务", 0, 122, 295, 95, 30, ID_BROWSER);
     control(L"BUTTON", L"高级设置", 0, 224, 295, 95, 30, ID_CONFIG);
     control(L"BUTTON", L"隐藏后台", 0, 326, 295, 95, 30, ID_HIDE);
-    control(L"STATIC", L"服务状态：正在后台运行\r\n关闭主界面只会隐藏程序，双击托盘图标或按快捷键可重新显示。",
-            WS_BORDER | SS_LEFT | SS_NOPREFIX, 20, 342, 401, 54, ID_STATUS);
+    control(L"STATIC", L"服务状态：正在后台运行\r\n操作提示：关闭主界面只会隐藏程序。\r\n恢复界面：双击托盘图标或按界面快捷键。",
+            WS_BORDER | SS_LEFT | SS_NOPREFIX, 20, 342, 401, 68, ID_STATUS);
 
     apply_system_font();
 
@@ -309,11 +310,12 @@ int win_ui_run(void) {
 
     WNDCLASSW wc = {0};
     wc.lpfnWndProc = window_proc; wc.hInstance = GetModuleHandleW(NULL);
-    wc.lpszClassName = APP_CLASS; wc.hIcon = LoadIconW(NULL, IDI_APPLICATION);
+    wc.lpszClassName = APP_CLASS;
+    wc.hIcon = LoadIconW(wc.hInstance, MAKEINTRESOURCEW(IDI_APPICON));
     wc.hCursor = LoadCursorW(NULL, IDC_ARROW); wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
     RegisterClassW(&wc);
     g_hwnd = CreateWindowExW(0, APP_CLASS, APP_TITLE, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-                              CW_USEDEFAULT, CW_USEDEFAULT, 465, 450, NULL, NULL, wc.hInstance, NULL);
+                              CW_USEDEFAULT, CW_USEDEFAULT, 465, 480, NULL, NULL, wc.hInstance, NULL);
     if (!g_hwnd) return 1;
     create_controls(); add_tray();
     if (!register_hotkey_from_ui()) MessageBoxW(g_hwnd, L"默认快捷键被占用，请在配置窗口中修改。", APP_TITLE, MB_ICONWARNING);
