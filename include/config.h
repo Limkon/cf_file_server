@@ -20,6 +20,7 @@ typedef struct {
     char username[128];
     char password[128];
     bool allow_upload;
+    bool allow_download;
     bool allow_mkdir;
     bool allow_delete;
     bool allow_web_mount;

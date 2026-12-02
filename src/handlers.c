@@ -441,6 +441,10 @@ void handle_http_request(server_config_t *cfg, sock_t client, http_request_t *re
         bool download_zip = !is_head &&
             query_get_param(req->query, "download", download, sizeof(download)) == 0 &&
             strcmp(download, "zip") == 0;
+        if (download_zip && !cfg->allow_download) {
+            http_send_error(client, 403, "Forbidden", "当前配置已禁用下载功能");
+            return;
+        }
         if (download_zip) {
             handle_directory_download(client, &res);
             return;
@@ -450,6 +454,13 @@ void handle_http_request(server_config_t *cfg, sock_t client, http_request_t *re
         http_send_html(client, 200, html.data, is_head ? 0 : html.len);
         sb_free(&html);
     } else {
+        char dl_flag[16] = {0};
+        bool force_download = query_get_param(req->query, "dl", dl_flag, sizeof(dl_flag)) == 0 &&
+                              strcmp(dl_flag, "1") == 0;
+        if (force_download && !cfg->allow_download) {
+            http_send_error(client, 403, "Forbidden", "当前配置已禁用下载功能");
+            return;
+        }
         handle_file_stream(client, req, res.real_path, st.size, is_head);
     }
 }

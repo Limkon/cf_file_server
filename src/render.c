@@ -249,9 +249,12 @@ int render_directory_html(server_config_t *cfg, const resolved_path_t *dir_res, 
             "<button class=\"btn btn-danger\" onclick=\"powerAction('restart')\">重启主机</button>"
             "<button class=\"btn btn-danger\" onclick=\"powerAction('shutdown')\">关闭主机</button>");
     }
-    sb_append_str(out, "<a class=\"btn\" href=\"");
-    sb_append_url_encoded_path(out, dir_res->clean_vpath);
-    sb_append_str(out, "?download=zip\">&#11015; 下载当前目录</a></div></div>");
+    if (cfg->allow_download) {
+        sb_append_str(out, "<a class=\"btn\" href=\"");
+        sb_append_url_encoded_path(out, dir_res->clean_vpath);
+        sb_append_str(out, "?download=zip\">&#11015; 下载当前目录</a>");
+    }
+    sb_append_str(out, "</div></div>");
 
     render_breadcrumbs(out, dir_res->clean_vpath);
 
@@ -321,20 +324,26 @@ int render_directory_html(server_config_t *cfg, const resolved_path_t *dir_res, 
             sb_append_str(out, "\" onclick=\"return openPreview(this)\">&#128196; ");
             sb_append_html_escaped(out, it->name);
             sb_append_str(out, "</a>");
-        } else {
+        } else if (cfg->allow_download) {
             sb_append_str(out, "<a class=\"fname\" href=\"");
             sb_append_url_encoded_path(out, item_vpath);
             sb_append_str(out, "?dl=1\">&#128196; ");
             sb_append_html_escaped(out, it->name);
             sb_append_str(out, "</a>");
+        } else {
+            sb_append_str(out, "<span class=\"fname\">&#128196; ");
+            sb_append_html_escaped(out, it->name);
+            sb_append_str(out, "</span>");
         }
 
         sb_appendf(out, "</td><td class=\"meta\">%s</td><td class=\"meta hide-sm\">%s</td><td><div class=\"actions\">",
                    sz_str, tm_str);
 
-        sb_append_str(out, "<a class=\"btn\" href=\"");
-        sb_append_url_encoded_path(out, item_vpath);
-        sb_append_str(out, it->is_dir ? "?download=zip\">打包下载</a>" : "?dl=1\">下载</a>");
+        if (cfg->allow_download) {
+            sb_append_str(out, "<a class=\"btn\" href=\"");
+            sb_append_url_encoded_path(out, item_vpath);
+            sb_append_str(out, it->is_dir ? "?download=zip\">打包下载</a>" : "?dl=1\">下载</a>");
+        }
         if (cfg->allow_delete) {
             sb_append_str(out, "<button class=\"btn btn-danger\" data-target=\"");
             sb_append_html_escaped(out, item_vpath);

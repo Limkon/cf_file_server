@@ -14,6 +14,7 @@ void config_init_defaults(server_config_t *cfg) {
     snprintf(cfg->username, sizeof(cfg->username), "admin");
     snprintf(cfg->password, sizeof(cfg->password), "admin123456");
     cfg->allow_upload = true;
+    cfg->allow_download = true;
     cfg->allow_mkdir = true;
     cfg->allow_delete = false;
     cfg->allow_web_mount = true;
@@ -139,6 +140,7 @@ int config_save(server_config_t *cfg) {
         "password = %s\n\n"
         "# 功能开关 (1 = 开启, 0 = 关闭)\n"
         "allow_upload = %d\n"
+        "allow_download = %d\n"
         "allow_mkdir = %d\n"
         "allow_delete = %d\n"
         "allow_web_mount = %d\n"
@@ -159,6 +161,7 @@ int config_save(server_config_t *cfg) {
         cfg->username,
         cfg->password,
         cfg->allow_upload ? 1 : 0,
+        cfg->allow_download ? 1 : 0,
         cfg->allow_mkdir ? 1 : 0,
         cfg->allow_delete ? 1 : 0,
         cfg->allow_web_mount ? 1 : 0,
@@ -246,6 +249,8 @@ int config_load_or_create(server_config_t *cfg, const char *path) {
                 snprintf(cfg->password, sizeof(cfg->password), "%s", val);
             } else if (strcmp(key, "allow_upload") == 0) {
                 cfg->allow_upload = parse_bool(val);
+            } else if (strcmp(key, "allow_download") == 0) {
+                cfg->allow_download = parse_bool(val);
             } else if (strcmp(key, "allow_mkdir") == 0) {
                 cfg->allow_mkdir = parse_bool(val);
             } else if (strcmp(key, "allow_delete") == 0) {
