@@ -61,6 +61,17 @@ cf_file_server/
 2. 点进最新一次 **Online Build and Code Audit** 运行记录，在底部 **Artifacts** 下载 **`cf_file_server-windows-x64`** 或 **`cf_file_server-linux-x64`** 即可使用（产物保留 14 天）。
 3. 也可以在 Actions 页面选择该工作流并点击 **Run workflow** 手动触发在线编译与审计。
 
+### Cloudflare Tunnel 自动启动修复脚本
+
+如果 `cloudflared service install` 安装成功但服务一直停在 `START_PENDING` 或无法启动，可在**管理员 PowerShell**中运行：
+
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass
+.\scripts\install-cloudflared-autostart.ps1
+```
+
+脚本会隐藏输入 Tunnel Token，优先安装并检测官方 Windows 服务；若服务未在限定时间内进入 `Running`，会自动禁用故障服务，并改用具有 SYSTEM 权限、开机触发和失败重启能力的计划任务兜底。脚本不会输出 Token。
+
 ### 方式 B：在本地自己编译
 - **Windows**：装有 MinGW-w64 (`gcc`) 或 Visual Studio (`Developer Command Prompt`)，直接双击运行 **`build_win.bat`**，即可生成唯一的 `cf_file_server.exe`。
 - **Linux / POSIX**：进入 `cf_file_server` 目录执行 `make`。
