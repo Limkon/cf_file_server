@@ -134,8 +134,11 @@ static int run_with_win_utf8_args(void) {
 
 #if defined(CFFS_WIN_GUI)
 #include "win_ui.h"
+#include "win_service.h"
 int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmd, int nShow) {
     (void)hInst; (void)hPrev; (void)lpCmd; (void)nShow;
+    int service_rc = 0;
+    if (win_service_handle_command_line(&service_rc)) return service_rc;
     return win_ui_run();
 }
 #else
