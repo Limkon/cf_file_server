@@ -55,7 +55,16 @@ jobs:
           COMMON="-O2 -Wall -Wextra -Wpedantic -std=gnu11 -Iinclude"
           SOURCES="src/platform.c src/util.c src/config.c src/path_guard.c src/http.c src/auth.c src/render.c src/handlers.c src/server.c src/win_service.c src/zip_archive.c src/win_ui.c src/main.c"
           x86_64-w64-mingw32-windres -Iinclude resources/resource.rc -O coff -o app-resource.o
-          x86_64-w64-mingw32-gcc $COMMON -DCFFS_WIN_GUI -mwindows $SOURCES app-resource.o -o cf_file_server.exe -lws2_32 -lshell32 -lcomctl32 -ladvapi32 -s
+          x86_64-w64-mingw32-gcc $COMMON -DCFFS_WIN_GUI -mwindows $SOURCES app-resource.o -o cf_file_server.exe -lws2_32 -lshell32 -lcomctl32 -ladvapi32 -s 2>&1 | tee windows-build.log
+
+      - name: Upload Windows build log
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: windows-build-log
+          path: windows-build.log
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload Windows binaries
         uses: actions/upload-artifact@v5
