@@ -130,19 +130,22 @@ int path_guard_resolve(server_config_t *cfg, const char *decoded_vpath, resolved
         return -2;
     }
 
-    snprintf(out->mount_name, sizeof(out->mount_name), "%s", alias);
-    snprintf(out->real_path, sizeof(out->real_path), "%s", canon_target);
+    int n = snprintf(out->mount_name, sizeof(out->mount_name), "%s", alias);
+    if (n < 0 || (size_t)n >= sizeof(out->mount_name)) return -1;
+    n = snprintf(out->real_path, sizeof(out->real_path), "%s", canon_target);
+    if (n < 0 || (size_t)n >= sizeof(out->real_path)) return -1;
     out->is_mount_root = (strcmp(canon_root, canon_target) == 0);
 
     if (clean_sub[0] == '\0') {
-        snprintf(out->clean_vpath, sizeof(out->clean_vpath), "/%s", alias);
+        n = snprintf(out->clean_vpath, sizeof(out->clean_vpath), "/%s", alias);
     } else {
         /* Keep forward slashes in clean_vpath */
         for (size_t i = 0; clean_sub[i]; i++) {
             if (clean_sub[i] == '\\') clean_sub[i] = '/';
         }
-        snprintf(out->clean_vpath, sizeof(out->clean_vpath), "/%s/%s", alias, clean_sub);
+        n = snprintf(out->clean_vpath, sizeof(out->clean_vpath), "/%s/%s", alias, clean_sub);
     }
+    if (n < 0 || (size_t)n >= sizeof(out->clean_vpath)) return -1;
 
     return 0;
 }
@@ -163,6 +166,7 @@ int path_guard_join_child(server_config_t *cfg, const resolved_path_t *parent_di
         return -1;
     }
 
-    snprintf(out_real, out_sz, "%s", child_res.real_path);
+    int written = snprintf(out_real, out_sz, "%s", child_res.real_path);
+    if (written < 0 || (size_t)written >= out_sz) return -1;
     return 0;
 }

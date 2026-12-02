@@ -1,0 +1,116 @@
+name: Online Build and Code Audit
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+# A newer run supersedes an older run for the same branch/PR.
+concurrency:
+  group: build-audit-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-linux:
+    name: Build Linux (GCC)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Compile with strict warnings
+        run: |
+          make clean
+          make CFLAGS="-O2 -Wall -Wextra -Wpedantic -Werror -std=gnu11 -Iinclude"
+
+      - name: Package Linux binary
+        run: |
+          mkdir -p artifacts/linux-x64
+          cp cf_file_server config.example.ini README.md artifacts/linux-x64/
+          tar -C artifacts -czf cf_file_server-linux-x64.tar.gz linux-x64
+
+      - name: Upload Linux binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: cf_file_server-linux-x64
+          path: cf_file_server-linux-x64.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+
+  build-windows:
+    name: Build Windows x64 (MinGW)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install MinGW-w64
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
+
+      - name: Compile console and background executables
+        run: |
+          COMMON="-O2 -Wall -Wextra -Wpedantic -Werror -std=gnu11 -Iinclude"
+          SOURCES="src/platform.c src/util.c src/config.c src/path_guard.c src/http.c src/auth.c src/render.c src/handlers.c src/server.c src/main.c"
+          x86_64-w64-mingw32-gcc $COMMON $SOURCES -o cf_file_server.exe -lws2_32 -lshell32 -s
+          x86_64-w64-mingw32-gcc $COMMON -DCFFS_WIN_GUI -mwindows $SOURCES -o cf_file_server_bg.exe -lws2_32 -lshell32 -s
+
+      - name: Upload Windows binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: cf_file_server-windows-x64
+          path: |
+            cf_file_server.exe
+            cf_file_server_bg.exe
+            config.example.ini
+            README.md
+          if-no-files-found: error
+          retention-days: 14
+
+  static-analysis:
+    name: Audit (Cppcheck)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Cppcheck
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cppcheck
+
+      - name: Scan for defects and undefined behavior
+        run: |
+          cppcheck \
+            --enable=warning,performance,portability \
+            --error-exitcode=1 \
+            --inline-suppr \
+            --std=c11 \
+            --platform=unix64 \
+            -I include \
+            src
+
+  codeql:
+    name: Audit (CodeQL)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+      packages: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: c-cpp
+          queries: security-and-quality
+
+      - name: Build for CodeQL
+        uses: github/codeql-action/autobuild@v3
+
+      - name: Analyze
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: /language:c-cpp
