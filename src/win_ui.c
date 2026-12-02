@@ -12,7 +12,7 @@
 #include <string.h>
 
 #define APP_CLASS L"CFFileServerWindow"
-#define APP_TITLE L"CF File Server 配置"
+#define APP_TITLE L"私有文件服务助手"
 #define WM_TRAY (WM_APP + 1)
 #define HOTKEY_ID 100
 #define TRAY_ID 101
@@ -21,6 +21,7 @@
 #define ID_CONFIG 202
 #define ID_HIDE 203
 #define ID_EXIT 204
+#define ID_SHOW 205
 #define ID_BIND 300
 #define ID_PORT 301
 #define ID_TITLE 302
@@ -36,11 +37,31 @@
 #define ID_SHIFT 312
 #define ID_WIN 313
 #define ID_KEY 314
+#define ID_STATUS 315
 
 static server_config_t g_cfg;
 static HWND g_hwnd;
 static NOTIFYICONDATAW g_tray;
 static HANDLE g_instance_mutex;
+static HFONT g_app_font;
+
+static BOOL CALLBACK set_child_font(HWND child, LPARAM font) {
+    SendMessageW(child, WM_SETFONT, (WPARAM)font, TRUE);
+    return TRUE;
+}
+
+static void apply_system_font(void) {
+    LOGFONTW lf = {0};
+    lf.lfHeight = -14;
+    lf.lfWeight = FW_NORMAL;
+    lf.lfCharSet = DEFAULT_CHARSET;
+    lf.lfQuality = CLEARTYPE_QUALITY;
+    wcscpy(lf.lfFaceName, L"Microsoft YaHei UI");
+    g_app_font = CreateFontIndirectW(&lf);
+    if (!g_app_font) g_app_font = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+    SendMessageW(g_hwnd, WM_SETFONT, (WPARAM)g_app_font, TRUE);
+    EnumChildWindows(g_hwnd, set_child_font, (LPARAM)g_app_font);
+}
 
 static void utf8_to_wide(const char *src, wchar_t *dst, int cap) {
     if (!src || MultiByteToWideChar(CP_UTF8, 0, src, -1, dst, cap) <= 0) dst[0] = L'\0';
@@ -115,7 +136,7 @@ static void add_tray(void) {
     g_tray.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     g_tray.uCallbackMessage = WM_TRAY;
     g_tray.hIcon = LoadIconW(NULL, IDI_APPLICATION);
-    wcscpy(g_tray.szTip, L"CF File Server");
+    wcscpy(g_tray.szTip, L"私有文件服务助手");
     Shell_NotifyIconW(NIM_ADD, &g_tray);
 }
 
@@ -160,7 +181,7 @@ static void save_settings(void) {
         MessageBoxW(g_hwnd, L"保存失败，请检查配置文件或注册表权限。", APP_TITLE, MB_ICONERROR);
         return;
     }
-    MessageBoxW(g_hwnd, L"配置已保存。监听地址或端口的修改将在下次启动时生效。", APP_TITLE, MB_OK | MB_ICONINFORMATION);
+    MessageBoxW(g_hwnd, L"设置已保存并应用！\n监听地址或端口的修改将在下次启动时生效。", L"提示", MB_OK | MB_ICONINFORMATION | MB_TOPMOST);
 }
 
 static HWND control(const wchar_t *cls, const wchar_t *text, DWORD style,
@@ -175,19 +196,21 @@ static void label(const wchar_t *text, int x, int y, int w) {
 }
 
 static void create_controls(void) {
-    label(L"监听地址", 20, 22, 80); control(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL, 105, 18, 145, 24, ID_BIND);
-    label(L"端口", 270, 22, 45); control(L"EDIT", L"", WS_BORDER | ES_NUMBER, 315, 18, 80, 24, ID_PORT);
-    label(L"页面标题", 20, 58, 80); control(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL, 105, 54, 290, 24, ID_TITLE);
-    label(L"用户名", 20, 94, 80); control(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL, 105, 90, 290, 24, ID_USER);
-    label(L"密码", 20, 130, 80); control(L"EDIT", L"", WS_BORDER | ES_PASSWORD | ES_AUTOHSCROLL, 105, 126, 290, 24, ID_PASS);
+    label(L"监听地址:", 20, 22, 80); control(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL, 105, 18, 145, 24, ID_BIND);
+    label(L"服务端口:", 270, 22, 70); control(L"EDIT", L"", WS_BORDER | ES_NUMBER, 340, 18, 80, 24, ID_PORT);
+    label(L"页面标题:", 20, 58, 80); control(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL, 105, 54, 315, 24, ID_TITLE);
+    label(L"登录账号:", 20, 94, 80); control(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL, 105, 90, 315, 24, ID_USER);
+    label(L"登录密码:", 20, 130, 80); control(L"EDIT", L"", WS_BORDER | ES_PASSWORD | ES_AUTOHSCROLL, 105, 126, 315, 24, ID_PASS);
 
-    control(L"BUTTON", L"允许上传", BS_AUTOCHECKBOX, 20, 170, 95, 24, ID_UPLOAD);
-    control(L"BUTTON", L"允许建目录", BS_AUTOCHECKBOX, 120, 170, 105, 24, ID_MKDIR);
-    control(L"BUTTON", L"允许删除", BS_AUTOCHECKBOX, 230, 170, 95, 24, ID_DELETE);
-    control(L"BUTTON", L"允许网页挂载", BS_AUTOCHECKBOX, 330, 170, 125, 24, ID_WEBMOUNT);
-    control(L"BUTTON", L"开机自动启动（当前用户）", BS_AUTOCHECKBOX, 20, 205, 220, 24, ID_STARTUP);
+    label(L"功能权限:", 20, 174, 80);
+    control(L"BUTTON", L"上传", BS_AUTOCHECKBOX, 105, 170, 65, 24, ID_UPLOAD);
+    control(L"BUTTON", L"新建目录", BS_AUTOCHECKBOX, 170, 170, 90, 24, ID_MKDIR);
+    control(L"BUTTON", L"删除", BS_AUTOCHECKBOX, 265, 170, 65, 24, ID_DELETE);
+    control(L"BUTTON", L"网页挂载", BS_AUTOCHECKBOX, 335, 170, 90, 24, ID_WEBMOUNT);
+    label(L"开机启动:", 20, 210, 80);
+    control(L"BUTTON", L"启用", BS_AUTOCHECKBOX, 105, 206, 70, 24, ID_STARTUP);
 
-    label(L"显示/隐藏快捷键", 20, 247, 115);
+    label(L"界面快捷键:", 20, 247, 115);
     control(L"BUTTON", L"Ctrl", BS_AUTOCHECKBOX, 140, 243, 55, 24, ID_CTRL);
     control(L"BUTTON", L"Alt", BS_AUTOCHECKBOX, 198, 243, 50, 24, ID_ALT);
     control(L"BUTTON", L"Shift", BS_AUTOCHECKBOX, 250, 243, 60, 24, ID_SHIFT);
@@ -207,11 +230,14 @@ static void create_controls(void) {
     }
     if (SendMessageW(combo, CB_GETCURSEL, 0, 0) == CB_ERR) SendMessageW(combo, CB_SETCURSEL, 5, 0);
 
-    control(L"BUTTON", L"保存配置", BS_DEFPUSHBUTTON, 20, 295, 100, 32, ID_SAVE);
-    control(L"BUTTON", L"打开网页", 0, 130, 295, 100, 32, ID_BROWSER);
-    control(L"BUTTON", L"高级配置", 0, 240, 295, 100, 32, ID_CONFIG);
-    control(L"BUTTON", L"隐藏到托盘", 0, 350, 295, 105, 32, ID_HIDE);
-    label(L"关闭窗口只会隐藏程序。双击托盘图标或按快捷键可重新显示。", 20, 345, 440);
+    control(L"BUTTON", L"保存设置", BS_DEFPUSHBUTTON, 20, 295, 95, 30, ID_SAVE);
+    control(L"BUTTON", L"打开服务", 0, 122, 295, 95, 30, ID_BROWSER);
+    control(L"BUTTON", L"高级设置", 0, 224, 295, 95, 30, ID_CONFIG);
+    control(L"BUTTON", L"隐藏后台", 0, 326, 295, 95, 30, ID_HIDE);
+    control(L"STATIC", L"服务状态：正在后台运行\r\n关闭主界面只会隐藏程序，双击托盘图标或按快捷键可重新显示。",
+            WS_BORDER | SS_LEFT | SS_NOPREFIX, 20, 342, 401, 54, ID_STATUS);
+
+    apply_system_font();
 
     set_text(ID_BIND, g_cfg.bind_addr);
     char port[16]; snprintf(port, sizeof(port), "%d", g_cfg.port); set_text(ID_PORT, port);
@@ -238,6 +264,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 case ID_BROWSER: open_browser(); break;
                 case ID_CONFIG: open_config(); break;
                 case ID_HIDE: ShowWindow(hwnd, SW_HIDE); break;
+                case ID_SHOW: show_window(); break;
                 case ID_EXIT: DestroyWindow(hwnd); break;
             }
             return 0;
@@ -248,8 +275,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (lp == WM_LBUTTONDBLCLK) show_window();
             if (lp == WM_RBUTTONUP) {
                 HMENU menu = CreatePopupMenu();
-                AppendMenuW(menu, MF_STRING, ID_BROWSER, L"打开网页");
-                AppendMenuW(menu, MF_STRING, ID_CONFIG, L"显示配置");
+                AppendMenuW(menu, MF_STRING, ID_SHOW, L"显示主界面");
+                AppendMenuW(menu, MF_STRING, ID_BROWSER, L"打开服务");
                 AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
                 AppendMenuW(menu, MF_STRING, ID_EXIT, L"退出");
                 POINT p; GetCursorPos(&p); SetForegroundWindow(hwnd);
@@ -283,10 +310,10 @@ int win_ui_run(void) {
     WNDCLASSW wc = {0};
     wc.lpfnWndProc = window_proc; wc.hInstance = GetModuleHandleW(NULL);
     wc.lpszClassName = APP_CLASS; wc.hIcon = LoadIconW(NULL, IDI_APPLICATION);
-    wc.hCursor = LoadCursorW(NULL, IDC_ARROW); wc.hbrBackground = (HBRUSH)(COLOR_WINDOW + 1);
+    wc.hCursor = LoadCursorW(NULL, IDC_ARROW); wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
     RegisterClassW(&wc);
     g_hwnd = CreateWindowExW(0, APP_CLASS, APP_TITLE, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-                              CW_USEDEFAULT, CW_USEDEFAULT, 490, 420, NULL, NULL, wc.hInstance, NULL);
+                              CW_USEDEFAULT, CW_USEDEFAULT, 465, 450, NULL, NULL, wc.hInstance, NULL);
     if (!g_hwnd) return 1;
     create_controls(); add_tray();
     if (!register_hotkey_from_ui()) MessageBoxW(g_hwnd, L"默认快捷键被占用，请在配置窗口中修改。", APP_TITLE, MB_ICONWARNING);
