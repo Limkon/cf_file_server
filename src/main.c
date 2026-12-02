@@ -133,9 +133,10 @@ static int run_with_win_utf8_args(void) {
 }
 
 #if defined(CFFS_WIN_GUI)
+#include "win_ui.h"
 int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR lpCmd, int nShow) {
     (void)hInst; (void)hPrev; (void)lpCmd; (void)nShow;
-    return run_with_win_utf8_args();
+    return win_ui_run();
 }
 #else
 int main(void) {
