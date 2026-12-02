@@ -1,7 +1,7 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-  安装 Cloudflare Tunnel 开机启动：优先使用官方 Windows 服务，失败时自动回退到 SYSTEM 计划任务。
+  安装 Cloudflare Tunnel 自动启动：官方服务失败时回退到 SYSTEM 计划任务；计划任务失败时回退到用户登录启动。
 
 .EXAMPLE
   PowerShell（管理员）中运行：
@@ -16,7 +16,8 @@
 param(
     [string]$CloudflaredPath = "",
     [int]$ServiceWaitSeconds = 35,
-    [switch]$ForceTaskFallback
+    [switch]$ForceTaskFallback,
+    [switch]$ForceUserLogonFallback
 )
 
 $ErrorActionPreference = "Stop"
@@ -117,6 +118,36 @@ function Try-OfficialService([string]$Exe, [string]$Token) {
     return $false
 }
 
+function Install-UserLogonFallback([string]$Exe, [string]$Token) {
+    Write-Step "配置不依赖 Windows 日志服务的用户登录启动兜底"
+    Stop-BrokenServiceProcess
+    $service = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
+    if ($service) { Set-Service -Name $ServiceName -StartupType Disabled }
+    Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
+    Save-TokenFile -Token $Token
+
+    $launcher = Join-Path $DataDir "start-cloudflared.vbs"
+    $exeVbs = $Exe.Replace('"', '""')
+    $tokenVbs = $TokenFile.Replace('"', '""')
+    $vbs = @"
+Set shell = CreateObject("WScript.Shell")
+command = Chr(34) & "$exeVbs" & Chr(34) & " tunnel --protocol http2 run --token-file " & Chr(34) & "$tokenVbs" & Chr(34)
+shell.Run command, 0, False
+"@
+    [IO.File]::WriteAllText($launcher, $vbs, [Text.UTF8Encoding]::new($true))
+    $runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+    New-Item -Path $runKey -Force | Out-Null
+    Set-ItemProperty -Path $runKey -Name "CloudflaredTunnel" -Value ('wscript.exe "{0}"' -f $launcher)
+
+    Start-Process -FilePath "wscript.exe" -ArgumentList ('"{0}"' -f $launcher) -WindowStyle Hidden
+    Start-Sleep -Seconds 10
+    $process = Get-CimInstance Win32_Process -Filter "Name='cloudflared.exe'" -ErrorAction SilentlyContinue
+    if (-not $process) { throw "用户登录启动命令已创建，但 cloudflared 进程未保持运行。" }
+    Write-Host "Cloudflared 已通过当前用户登录启动运行。" -ForegroundColor Green
+    Write-Warning "此模式不依赖 Windows Event Log/Task Scheduler，但必须有用户登录 Windows。"
+    return "UserLogon"
+}
+
 function Install-TaskFallback([string]$Exe, [string]$Token) {
     Write-Step "配置 SYSTEM 开机计划任务兜底"
     Stop-BrokenServiceProcess
@@ -147,7 +178,7 @@ function Install-TaskFallback([string]$Exe, [string]$Token) {
     if ($task.State -eq "Running" -and $process) {
         Write-Host "Cloudflared 已通过 SYSTEM 计划任务运行。" -ForegroundColor Green
         Write-Host "任务名称: $TaskName"
-        return
+        return "Task"
     }
 
     $info = Get-ScheduledTaskInfo -TaskName $TaskName
@@ -169,18 +200,31 @@ try {
     Save-TokenFile -Token $token
 
     $serviceOk = $false
-    if (-not $ForceTaskFallback) {
+    $fallbackMode = $null
+    if (-not $ForceTaskFallback -and -not $ForceUserLogonFallback) {
         $serviceOk = Try-OfficialService -Exe $exe -Token $token
     }
     if (-not $serviceOk) {
-        Install-TaskFallback -Exe $exe -Token $token
+        if ($ForceUserLogonFallback) {
+            $fallbackMode = Install-UserLogonFallback -Exe $exe -Token $token
+        } else {
+            try {
+                $fallbackMode = Install-TaskFallback -Exe $exe -Token $token
+            }
+            catch {
+                Write-Warning "SYSTEM 计划任务启动失败：$($_.Exception.Message)"
+                $fallbackMode = Install-UserLogonFallback -Exe $exe -Token $token
+            }
+        }
     }
 
     Write-Step "安装完成"
     if ($serviceOk) {
         Write-Host "启动方式: Windows 服务（自动）" -ForegroundColor Green
+    } elseif ($fallbackMode -eq "Task") {
+        Write-Host "启动方式: SYSTEM 开机计划任务" -ForegroundColor Yellow
     } else {
-        Write-Host "启动方式: SYSTEM 开机计划任务（服务失败后的自动兜底）" -ForegroundColor Yellow
+        Write-Host "启动方式: 当前用户注册表登录启动（不依赖 Windows 日志服务）" -ForegroundColor Yellow
     }
     Write-Host "请等待约 20 秒后在 Cloudflare 后台确认 Tunnel 状态。"
 }
