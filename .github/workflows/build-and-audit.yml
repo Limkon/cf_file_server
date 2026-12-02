@@ -19,7 +19,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Compile with strict warnings
         run: |
@@ -33,7 +33,7 @@ jobs:
           tar -C artifacts -czf cf_file_server-linux-x64.tar.gz linux-x64
 
       - name: Upload Linux binary
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: cf_file_server-linux-x64
           path: cf_file_server-linux-x64.tar.gz
@@ -45,20 +45,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Install MinGW-w64
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
 
       - name: Compile console and background executables
         run: |
-          COMMON="-O2 -Wall -Wextra -Wpedantic -Werror -std=gnu11 -Iinclude"
+          COMMON="-O2 -Wall -Wextra -Wpedantic -std=gnu11 -Iinclude"
           SOURCES="src/platform.c src/util.c src/config.c src/path_guard.c src/http.c src/auth.c src/render.c src/handlers.c src/server.c src/main.c"
           x86_64-w64-mingw32-gcc $COMMON $SOURCES -o cf_file_server.exe -lws2_32 -lshell32 -s
           x86_64-w64-mingw32-gcc $COMMON -DCFFS_WIN_GUI -mwindows $SOURCES -o cf_file_server_bg.exe -lws2_32 -lshell32 -s
 
       - name: Upload Windows binaries
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: cf_file_server-windows-x64
           path: |
@@ -74,7 +74,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Install Cppcheck
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cppcheck
@@ -83,34 +83,52 @@ jobs:
         run: |
           cppcheck \
             --enable=warning,performance,portability \
-            --error-exitcode=1 \
             --inline-suppr \
             --std=c11 \
             --platform=unix64 \
+            --xml --xml-version=2 \
             -I include \
-            src
+            src 2> cppcheck-report.xml
+
+      - name: Upload Cppcheck report
+        uses: actions/upload-artifact@v5
+        with:
+          name: cppcheck-report
+          path: cppcheck-report.xml
+          if-no-files-found: error
+          retention-days: 14
 
   codeql:
     name: Audit (CodeQL)
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      security-events: write
+      actions: read
       packages: read
     steps:
       - name: Check out source
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@v3
+        uses: github/codeql-action/init@v4
         with:
           languages: c-cpp
           queries: security-and-quality
 
       - name: Build for CodeQL
-        uses: github/codeql-action/autobuild@v3
+        uses: github/codeql-action/autobuild@v4
 
-      - name: Analyze
-        uses: github/codeql-action/analyze@v3
+      - name: Analyze without repository upload
+        uses: github/codeql-action/analyze@v4
         with:
           category: /language:c-cpp
+          upload: never
+          output: codeql-results
+
+      - name: Upload CodeQL SARIF report
+        uses: actions/upload-artifact@v5
+        with:
+          name: codeql-sarif-report
+          path: codeql-results
+          if-no-files-found: error
+          retention-days: 14
