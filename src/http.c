@@ -166,13 +166,13 @@ int http_send_response(sock_t client, int status, const char *status_text,
     int n = snprintf(hdr, sizeof(hdr),
         "HTTP/1.1 %d %s\r\n"
         "Content-Type: %s\r\n"
-        "Content-Length: %zu\r\n"
+        "Content-Length: %llu\r\n"
         "Connection: close\r\n"
         "%s"
         "\r\n",
         status, status_text,
         content_type ? content_type : "text/plain; charset=utf-8",
-        body_len,
+        (unsigned long long)body_len,
         extra_headers ? extra_headers : ""
     );
     if (n <= 0 || (size_t)n >= sizeof(hdr)) return -1;
