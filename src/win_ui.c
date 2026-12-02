@@ -5,6 +5,7 @@
 #include "platform.h"
 #include "server.h"
 #include "resource.h"
+#include "win_service.h"
 
 #include <commctrl.h>
 #include <shellapi.h>
@@ -41,6 +42,9 @@
 #define ID_STATUS 315
 #define ID_TRAY 316
 #define ID_POWER 317
+#define ID_SERVICE_STATUS 318
+#define ID_SERVICE_INSTALL 319
+#define ID_SERVICE_REMOVE 320
 
 static server_config_t g_cfg;
 static HWND g_hwnd;
@@ -48,6 +52,7 @@ static NOTIFYICONDATAW g_tray;
 static HANDLE g_instance_mutex;
 static HFONT g_app_font;
 static bool g_tray_added;
+static bool g_server_owned_by_service;
 
 static BOOL CALLBACK set_child_font(HWND child, LPARAM font) {
     SendMessageW(child, WM_SETFONT, (WPARAM)font, TRUE);
@@ -95,8 +100,8 @@ static int startup_set(bool enabled) {
     if (enabled) {
         wchar_t exe[MAX_PATH];
         GetModuleFileNameW(NULL, exe, MAX_PATH);
-        wchar_t command[MAX_PATH + 4];
-        swprintf(command, MAX_PATH + 4, L"\"%ls\"", exe);
+        wchar_t command[MAX_PATH + 32];
+        swprintf(command, MAX_PATH + 32, L"\"%ls\" --startup", exe);
         rc = RegSetValueExW(key, L"CFFileServer", 0, REG_SZ, (const BYTE *)command,
                             (DWORD)((wcslen(command) + 1) * sizeof(wchar_t)));
     } else {
@@ -199,6 +204,28 @@ static void save_settings(void) {
     MessageBoxW(g_hwnd, L"设置已保存并应用！\n监听地址或端口的修改将在下次启动时生效。", L"提示", MB_OK | MB_ICONINFORMATION | MB_TOPMOST);
 }
 
+static void update_service_status(void) {
+    if (!g_hwnd) return;
+    const wchar_t *text = win_service_is_running() ? L"运行中（服务优先）" :
+                          win_service_is_installed() ? L"已安装（下次开机自动运行）" : L"未安装";
+    SetDlgItemTextW(g_hwnd, ID_SERVICE_STATUS, text);
+}
+
+static void service_action(bool install) {
+    const wchar_t *question = install
+        ? L"安装系统服务需要管理员权限。安装后请重启电脑，服务将优先运行，注册表启动会自动退出。是否继续？"
+        : L"卸载服务需要管理员权限。卸载后请重新启动桌面程序，以恢复注册表启动方式。是否继续？";
+    if (MessageBoxW(g_hwnd, question, APP_TITLE, MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+    if (win_service_run_elevated_action(install) != 0) {
+        MessageBoxW(g_hwnd, install ? L"服务安装失败或管理员授权被取消。" : L"服务卸载失败或管理员授权被取消。",
+                    APP_TITLE, MB_OK | MB_ICONERROR);
+        return;
+    }
+    update_service_status();
+    MessageBoxW(g_hwnd, install ? L"服务已安装，将在下次开机时自动运行。" : L"服务已停止并卸载。请重新启动本程序以使用桌面启动方式。",
+                L"提示", MB_OK | MB_ICONINFORMATION);
+}
+
 static HWND control(const wchar_t *cls, const wchar_t *text, DWORD style,
                     int x, int y, int w, int h, int id) {
     return CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style,
@@ -224,17 +251,21 @@ static void create_controls(void) {
     control(L"BUTTON", L"网页挂载", BS_AUTOCHECKBOX, 335, 170, 90, 24, ID_WEBMOUNT);
     label(L"远程控制:", 20, 210, 80);
     control(L"BUTTON", L"允许关机 / 重启", BS_AUTOCHECKBOX, 105, 206, 145, 24, ID_POWER);
-    label(L"开机启动:", 20, 246, 80);
-    control(L"BUTTON", L"启用", BS_AUTOCHECKBOX, 105, 242, 70, 24, ID_STARTUP);
-    label(L"托盘图标:", 20, 282, 80);
-    control(L"BUTTON", L"显示", BS_AUTOCHECKBOX, 105, 278, 70, 24, ID_TRAY);
+    label(L"系统服务:", 20, 246, 80);
+    control(L"STATIC", L"未安装", SS_CENTERIMAGE, 105, 242, 145, 24, ID_SERVICE_STATUS);
+    control(L"BUTTON", L"安装", 0, 260, 240, 75, 26, ID_SERVICE_INSTALL);
+    control(L"BUTTON", L"卸载", 0, 345, 240, 75, 26, ID_SERVICE_REMOVE);
+    label(L"开机启动:", 20, 282, 80);
+    control(L"BUTTON", L"启用", BS_AUTOCHECKBOX, 105, 278, 70, 24, ID_STARTUP);
+    label(L"托盘图标:", 20, 318, 80);
+    control(L"BUTTON", L"显示", BS_AUTOCHECKBOX, 105, 314, 70, 24, ID_TRAY);
 
-    label(L"界面快捷键:", 20, 318, 80);
-    control(L"BUTTON", L"Ctrl", BS_AUTOCHECKBOX, 105, 314, 55, 24, ID_CTRL);
-    control(L"BUTTON", L"Alt", BS_AUTOCHECKBOX, 160, 314, 50, 24, ID_ALT);
-    control(L"BUTTON", L"Shift", BS_AUTOCHECKBOX, 210, 314, 60, 24, ID_SHIFT);
-    control(L"BUTTON", L"Win", BS_AUTOCHECKBOX, 270, 314, 60, 24, ID_WIN);
-    HWND combo = control(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 330, 312, 90, 200, ID_KEY);
+    label(L"界面快捷键:", 20, 354, 80);
+    control(L"BUTTON", L"Ctrl", BS_AUTOCHECKBOX, 105, 350, 55, 24, ID_CTRL);
+    control(L"BUTTON", L"Alt", BS_AUTOCHECKBOX, 160, 350, 50, 24, ID_ALT);
+    control(L"BUTTON", L"Shift", BS_AUTOCHECKBOX, 210, 350, 60, 24, ID_SHIFT);
+    control(L"BUTTON", L"Win", BS_AUTOCHECKBOX, 270, 350, 60, 24, ID_WIN);
+    HWND combo = control(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 330, 348, 90, 200, ID_KEY);
     for (int c = 'A'; c <= 'Z'; c++) {
         wchar_t s[2] = {(wchar_t)c, 0};
         int i = (int)SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)s);
@@ -249,12 +280,12 @@ static void create_controls(void) {
     }
     if (SendMessageW(combo, CB_GETCURSEL, 0, 0) == CB_ERR) SendMessageW(combo, CB_SETCURSEL, 5, 0);
 
-    control(L"BUTTON", L"保存设置", BS_DEFPUSHBUTTON, 20, 366, 95, 30, ID_SAVE);
-    control(L"BUTTON", L"打开服务", 0, 122, 366, 95, 30, ID_BROWSER);
-    control(L"BUTTON", L"高级设置", 0, 224, 366, 95, 30, ID_CONFIG);
-    control(L"BUTTON", L"隐藏后台", 0, 326, 366, 95, 30, ID_HIDE);
+    control(L"BUTTON", L"保存设置", BS_DEFPUSHBUTTON, 20, 402, 95, 30, ID_SAVE);
+    control(L"BUTTON", L"打开服务", 0, 122, 402, 95, 30, ID_BROWSER);
+    control(L"BUTTON", L"高级设置", 0, 224, 402, 95, 30, ID_CONFIG);
+    control(L"BUTTON", L"隐藏后台", 0, 326, 402, 95, 30, ID_HIDE);
     control(L"STATIC", L"服务状态：正在后台运行\r\n操作提示：关闭主界面只会隐藏程序。\r\n恢复界面：双击托盘图标或按界面快捷键。",
-            WS_BORDER | SS_LEFT | SS_NOPREFIX, 20, 413, 401, 68, ID_STATUS);
+            WS_BORDER | SS_LEFT | SS_NOPREFIX, 20, 449, 401, 68, ID_STATUS);
 
     apply_system_font();
 
@@ -272,6 +303,10 @@ static void create_controls(void) {
     CheckDlgButton(g_hwnd, ID_ALT, (g_cfg.hotkey_modifiers & MOD_ALT) ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_hwnd, ID_SHIFT, (g_cfg.hotkey_modifiers & MOD_SHIFT) ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_hwnd, ID_WIN, (g_cfg.hotkey_modifiers & MOD_WIN) ? BST_CHECKED : BST_UNCHECKED);
+    update_service_status();
+    SetDlgItemTextW(g_hwnd, ID_STATUS, g_server_owned_by_service
+        ? L"服务状态：Windows 服务正在运行\r\n桌面程序：仅提供配置管理，不重复监听端口。\r\n恢复界面：双击托盘图标或按界面快捷键。"
+        : L"服务状态：桌面程序正在后台运行\r\n操作提示：关闭主界面只会隐藏程序。\r\n恢复界面：双击托盘图标或按界面快捷键。");
 
 }
 
@@ -286,6 +321,8 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 case ID_CONFIG: open_config(); break;
                 case ID_HIDE: ShowWindow(hwnd, SW_HIDE); break;
                 case ID_SHOW: show_window(); break;
+                case ID_SERVICE_INSTALL: service_action(true); break;
+                case ID_SERVICE_REMOVE: service_action(false); break;
                 case ID_EXIT: DestroyWindow(hwnd); break;
             }
             return 0;
@@ -314,7 +351,17 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+static bool is_startup_invocation(void) {
+    int argc = 0;
+    LPWSTR *argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    bool startup = argv && argc > 1 && wcscmp(argv[1], L"--startup") == 0;
+    if (argv) LocalFree(argv);
+    return startup;
+}
+
 int win_ui_run(void) {
+    g_server_owned_by_service = win_service_is_running();
+    if (is_startup_invocation() && g_server_owned_by_service) return 0;
     g_instance_mutex = CreateMutexW(NULL, TRUE, L"Local\\CFFileServerSingleInstance");
     if (!g_instance_mutex || GetLastError() == ERROR_ALREADY_EXISTS) {
         MessageBoxW(NULL, L"CF File Server 已经在运行，请查看系统托盘。", APP_TITLE, MB_OK | MB_ICONINFORMATION);
@@ -335,11 +382,11 @@ int win_ui_run(void) {
     wc.hCursor = LoadCursorW(NULL, IDC_ARROW); wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
     RegisterClassW(&wc);
     g_hwnd = CreateWindowExW(0, APP_CLASS, APP_TITLE, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-                              CW_USEDEFAULT, CW_USEDEFAULT, 465, 551, NULL, NULL, wc.hInstance, NULL);
+                              CW_USEDEFAULT, CW_USEDEFAULT, 465, 587, NULL, NULL, wc.hInstance, NULL);
     if (!g_hwnd) return 1;
     create_controls(); add_tray();
     if (!register_hotkey_from_ui()) MessageBoxW(g_hwnd, L"默认快捷键被占用，请在配置窗口中修改。", APP_TITLE, MB_ICONWARNING);
-    cffs_thread_detach_spawn(server_thread, NULL);
+    if (!g_server_owned_by_service) cffs_thread_detach_spawn(server_thread, NULL);
     ShowWindow(g_hwnd, SW_SHOW); UpdateWindow(g_hwnd);
 
     MSG msg;

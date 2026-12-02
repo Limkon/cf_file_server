@@ -10,6 +10,7 @@ SRCS := src/platform.c \
         src/render.c \
         src/handlers.c \
         src/server.c \
+        src/win_service.c \
         src/zip_archive.c \
         src/win_ui.c \
         src/main.c
@@ -18,7 +19,7 @@ ifeq ($(OS),Windows_NT)
     TARGET   := cf_file_server.exe
     RES_OBJ  := app-resource.o
     WINDRES  ?= windres
-    LDFLAGS  := -lws2_32 -lshell32 -lcomctl32 -s
+    LDFLAGS  := -lws2_32 -lshell32 -lcomctl32 -ladvapi32 -s
 all: $(TARGET)
 
 $(RES_OBJ): resources/resource.rc resources/app.ico include/resource.h
