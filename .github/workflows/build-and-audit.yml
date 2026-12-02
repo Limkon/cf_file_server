@@ -135,6 +135,7 @@ jobs:
         with:
           category: /language:c-cpp
           upload: never
+          upload-database: false
           output: codeql-results
 
       - name: Upload CodeQL SARIF report
