@@ -229,7 +229,9 @@ int render_directory_html(server_config_t *cfg, const resolved_path_t *dir_res, 
             "<input type=\"file\" id=\"filePicker\" multiple style=\"display:none\" onchange=\"uploadSelected(this.files)\">"
             "<button class=\"btn btn-primary\" onclick=\"document.getElementById('filePicker').click()\">&#11014; 上传文件</button>");
     }
-    sb_append_str(out, "</div></div>");
+    sb_append_str(out, "<a class=\"btn\" href=\"");
+    sb_append_url_encoded_path(out, dir_res->clean_vpath);
+    sb_append_str(out, "?download=zip\">&#11015; 下载当前目录</a></div></div>");
 
     render_breadcrumbs(out, dir_res->clean_vpath);
 
@@ -310,11 +312,9 @@ int render_directory_html(server_config_t *cfg, const resolved_path_t *dir_res, 
         sb_appendf(out, "</td><td class=\"meta\">%s</td><td class=\"meta hide-sm\">%s</td><td><div class=\"actions\">",
                    sz_str, tm_str);
 
-        if (!it->is_dir) {
-            sb_append_str(out, "<a class=\"btn\" href=\"");
-            sb_append_url_encoded_path(out, item_vpath);
-            sb_append_str(out, "?dl=1\">下载</a>");
-        }
+        sb_append_str(out, "<a class=\"btn\" href=\"");
+        sb_append_url_encoded_path(out, item_vpath);
+        sb_append_str(out, it->is_dir ? "?download=zip\">打包下载</a>" : "?dl=1\">下载</a>");
         if (cfg->allow_delete) {
             sb_append_str(out, "<button class=\"btn btn-danger\" data-target=\"");
             sb_append_html_escaped(out, item_vpath);

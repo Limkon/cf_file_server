@@ -10,6 +10,7 @@ SRCS := src/platform.c \
         src/render.c \
         src/handlers.c \
         src/server.c \
+        src/zip_archive.c \
         src/win_ui.c \
         src/main.c
 

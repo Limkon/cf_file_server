@@ -3,6 +3,7 @@
 #include "path_guard.h"
 #include "render.h"
 #include "util.h"
+#include "zip_archive.h"
 
 #include <inttypes.h>
 #include <stdio.h>
@@ -115,6 +116,44 @@ static void handle_file_stream(sock_t client, const http_request_t *req,
         }
         fclose(fp);
     }
+}
+
+static void handle_directory_download(sock_t client, const resolved_path_t *res) {
+    const char *name = strrchr(res->clean_vpath, '/');
+    name = (name && name[1]) ? name + 1 : res->mount_name;
+
+    uint64_t archive_size = 0;
+    char err[256] = {0};
+    FILE *archive = zip_archive_directory(res->real_path, name, &archive_size, err, sizeof(err));
+    if (!archive) {
+        http_send_error(client, 500, "Internal Server Error", err[0] ? err : "目录打包失败");
+        return;
+    }
+
+    strbuf_t headers;
+    sb_init(&headers, 256);
+    sb_append_str(&headers,
+        "HTTP/1.1 200 OK\r\n"
+        "Content-Type: application/zip\r\n"
+        "Content-Disposition: attachment; filename*=UTF-8''");
+    sb_append_url_encoded_path(&headers, name);
+    sb_appendf(&headers,
+        ".zip\r\nContent-Length: %" PRIu64 "\r\n"
+        "Cache-Control: no-store\r\nConnection: close\r\n\r\n",
+        archive_size);
+
+    if (http_send_all(client, headers.data, headers.len) == 0) {
+        unsigned char *buf = (unsigned char *)malloc(65536);
+        if (buf) {
+            size_t got;
+            while ((got = fread(buf, 1, 65536, archive)) > 0) {
+                if (http_send_all(client, buf, got) != 0) break;
+            }
+            free(buf);
+        }
+    }
+    sb_free(&headers);
+    fclose(archive);
 }
 
 static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_t *req) {
@@ -365,6 +404,14 @@ void handle_http_request(server_config_t *cfg, sock_t client, http_request_t *re
     }
 
     if (st.is_dir) {
+        char download[16] = {0};
+        bool download_zip = !is_head &&
+            query_get_param(req->query, "download", download, sizeof(download)) == 0 &&
+            strcmp(download, "zip") == 0;
+        if (download_zip) {
+            handle_directory_download(client, &res);
+            return;
+        }
         strbuf_t html;
         render_directory_html(cfg, &res, &html);
         http_send_html(client, 200, html.data, is_head ? 0 : html.len);
