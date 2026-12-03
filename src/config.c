@@ -17,7 +17,7 @@ void config_init_defaults(server_config_t *cfg) {
     cfg->allow_download = true;
     cfg->allow_mkdir = true;
     cfg->allow_delete = false;
-    cfg->allow_web_mount = true;
+    cfg->allow_web_mount = false;
     cfg->allow_power_control = false;
     cfg->start_with_windows = true;
     cfg->hide_on_startup = true;
@@ -146,6 +146,7 @@ int config_save(server_config_t *cfg) {
         "allow_mkdir = %d\n"
         "# allow_delete 仅控制删除文件\n"
         "allow_delete = %d\n"
+        "# 是否允许在网页添加访问目录/磁盘，默认关闭\n"
         "allow_web_mount = %d\n"
         "# 远程关机/重启属于高风险功能，默认关闭\n"
         "allow_power_control = %d\n\n"
