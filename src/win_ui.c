@@ -46,6 +46,7 @@
 #define ID_SERVICE_INSTALL 319
 #define ID_SERVICE_REMOVE 320
 #define ID_DOWNLOAD 321
+#define ID_HIDE_ON_STARTUP 322
 
 static server_config_t g_cfg;
 static HWND g_hwnd;
@@ -190,6 +191,7 @@ static void save_settings(void) {
     g_cfg.allow_web_mount = IsDlgButtonChecked(g_hwnd, ID_WEBMOUNT) == BST_CHECKED;
     g_cfg.allow_power_control = IsDlgButtonChecked(g_hwnd, ID_POWER) == BST_CHECKED;
     g_cfg.start_with_windows = IsDlgButtonChecked(g_hwnd, ID_STARTUP) == BST_CHECKED;
+    g_cfg.hide_on_startup = IsDlgButtonChecked(g_hwnd, ID_HIDE_ON_STARTUP) == BST_CHECKED;
     g_cfg.show_tray_icon = IsDlgButtonChecked(g_hwnd, ID_TRAY) == BST_CHECKED;
     g_cfg.hotkey_modifiers = (int)(hotkey_mods() & ~MOD_NOREPEAT);
     g_cfg.hotkey_vk = selected_key();
@@ -260,6 +262,7 @@ static void create_controls(void) {
     control(L"BUTTON", L"卸载", 0, 345, 240, 75, 26, ID_SERVICE_REMOVE);
     label(L"开机启动:", 20, 282, 80);
     control(L"BUTTON", L"启用", BS_AUTOCHECKBOX, 105, 278, 70, 24, ID_STARTUP);
+    control(L"BUTTON", L"启动时隐藏界面", BS_AUTOCHECKBOX, 180, 278, 145, 24, ID_HIDE_ON_STARTUP);
     label(L"托盘图标:", 20, 318, 80);
     control(L"BUTTON", L"显示", BS_AUTOCHECKBOX, 105, 314, 70, 24, ID_TRAY);
 
@@ -391,7 +394,9 @@ int win_ui_run(void) {
     create_controls(); add_tray();
     if (!register_hotkey_from_ui()) MessageBoxW(g_hwnd, L"默认快捷键被占用，请在配置窗口中修改。", APP_TITLE, MB_ICONWARNING);
     if (!g_server_owned_by_service) cffs_thread_detach_spawn(server_thread, NULL);
-    ShowWindow(g_hwnd, SW_SHOW); UpdateWindow(g_hwnd);
+    bool hide_initially = is_startup_invocation() && g_cfg.hide_on_startup;
+    ShowWindow(g_hwnd, hide_initially ? SW_HIDE : SW_SHOW);
+    UpdateWindow(g_hwnd);
 
     MSG msg;
     while (GetMessageW(&msg, NULL, 0, 0) > 0) { TranslateMessage(&msg); DispatchMessageW(&msg); }

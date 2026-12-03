@@ -20,6 +20,7 @@ void config_init_defaults(server_config_t *cfg) {
     cfg->allow_web_mount = true;
     cfg->allow_power_control = false;
     cfg->start_with_windows = true;
+    cfg->hide_on_startup = true;
     cfg->show_tray_icon = true;
     cfg->hotkey_modifiers = 0x0001 | 0x0002; /* MOD_ALT | MOD_CONTROL */
     cfg->hotkey_vk = 'F';
@@ -149,6 +150,7 @@ int config_save(server_config_t *cfg) {
         "[app]\n"
         "# Windows UI: 开机启动与显示/隐藏窗口的全局快捷键\n"
         "start_with_windows = %d\n"
+        "hide_on_startup = %d\n"
         "show_tray_icon = %d\n"
         "hotkey_modifiers = %d\n"
         "hotkey_vk = %d\n\n"
@@ -167,6 +169,7 @@ int config_save(server_config_t *cfg) {
         cfg->allow_web_mount ? 1 : 0,
         cfg->allow_power_control ? 1 : 0,
         cfg->start_with_windows ? 1 : 0,
+        cfg->hide_on_startup ? 1 : 0,
         cfg->show_tray_icon ? 1 : 0,
         cfg->hotkey_modifiers,
         cfg->hotkey_vk
