@@ -338,11 +338,6 @@ static void handle_api_power(server_config_t *cfg, sock_t client, const http_req
 }
 
 static void handle_api_mounts(server_config_t *cfg, sock_t client, const http_request_t *req) {
-    if (!cfg->allow_web_mount) {
-        send_json_err(client, 403, "当前配置已锁定在线挂载修改");
-        return;
-    }
-
     char action[32] = {0};
     char name[128] = {0};
     if (query_get_param(req->query, "action", action, sizeof(action)) != 0 ||
@@ -352,6 +347,10 @@ static void handle_api_mounts(server_config_t *cfg, sock_t client, const http_re
     }
 
     if (strcmp(action, "add") == 0) {
+        if (!cfg->allow_web_mount) {
+            send_json_err(client, 403, "当前配置已禁用网页挂载");
+            return;
+        }
         char dpath[CFFS_MAX_PATH] = {0};
         if (query_get_param(req->query, "path", dpath, sizeof(dpath)) != 0) {
             send_json_err(client, 400, "缺少本机路径参数");
@@ -365,6 +364,10 @@ static void handle_api_mounts(server_config_t *cfg, sock_t client, const http_re
         config_save(cfg);
         send_json_ok(client);
     } else if (strcmp(action, "remove") == 0) {
+        if (!cfg->allow_mkdir) {
+            send_json_err(client, 403, "当前配置已禁用移除访问目录");
+            return;
+        }
         if (config_remove_mount(cfg, name) != 0) {
             send_json_err(client, 404, "未找到该挂载项");
             return;

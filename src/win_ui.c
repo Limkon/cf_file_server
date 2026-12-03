@@ -251,9 +251,9 @@ static void create_controls(void) {
     label(L"功能权限:", 20, 174, 80);
     control(L"BUTTON", L"上传", BS_AUTOCHECKBOX, 105, 170, 50, 24, ID_UPLOAD);
     control(L"BUTTON", L"下载", BS_AUTOCHECKBOX, 155, 170, 50, 24, ID_DOWNLOAD);
-    control(L"BUTTON", L"新建/移除目录", BS_AUTOCHECKBOX, 205, 170, 110, 24, ID_MKDIR);
-    control(L"BUTTON", L"删除", BS_AUTOCHECKBOX, 315, 170, 50, 24, ID_DELETE);
-    control(L"BUTTON", L"网页挂载", BS_AUTOCHECKBOX, 365, 170, 70, 24, ID_WEBMOUNT);
+    control(L"BUTTON", L"新建/移除", BS_AUTOCHECKBOX, 205, 170, 95, 24, ID_MKDIR);
+    control(L"BUTTON", L"删除", BS_AUTOCHECKBOX, 300, 170, 50, 24, ID_DELETE);
+    control(L"BUTTON", L"网页挂载", BS_AUTOCHECKBOX, 350, 170, 80, 24, ID_WEBMOUNT);
     label(L"远程控制:", 20, 210, 80);
     control(L"BUTTON", L"允许关机 / 重启", BS_AUTOCHECKBOX, 105, 206, 145, 24, ID_POWER);
     label(L"系统服务:", 20, 246, 80);

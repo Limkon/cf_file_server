@@ -142,7 +142,7 @@ int config_save(server_config_t *cfg) {
         "# 功能开关 (1 = 开启, 0 = 关闭)\n"
         "allow_upload = %d\n"
         "allow_download = %d\n"
-        "# allow_mkdir 同时控制新建目录和移除空目录\n"
+        "# allow_mkdir 控制新建目录、移除空目录及移除网页访问目录\n"
         "allow_mkdir = %d\n"
         "# allow_delete 仅控制删除文件\n"
         "allow_delete = %d\n"
