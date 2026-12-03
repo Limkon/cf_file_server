@@ -260,18 +260,16 @@ static void create_controls(void) {
     control(L"STATIC", L"未安装", SS_CENTERIMAGE, 105, 242, 145, 24, ID_SERVICE_STATUS);
     control(L"BUTTON", L"安装", 0, 260, 240, 75, 26, ID_SERVICE_INSTALL);
     control(L"BUTTON", L"卸载", 0, 345, 240, 75, 26, ID_SERVICE_REMOVE);
-    label(L"开机启动:", 20, 282, 80);
-    control(L"BUTTON", L"启用", BS_AUTOCHECKBOX, 105, 278, 70, 24, ID_STARTUP);
-    control(L"BUTTON", L"启动时隐藏界面", BS_AUTOCHECKBOX, 180, 278, 145, 24, ID_HIDE_ON_STARTUP);
-    label(L"托盘图标:", 20, 318, 80);
-    control(L"BUTTON", L"显示", BS_AUTOCHECKBOX, 105, 314, 70, 24, ID_TRAY);
+    control(L"BUTTON", L"开机启动", BS_AUTOCHECKBOX, 20, 278, 100, 24, ID_STARTUP);
+    control(L"BUTTON", L"启动时隐藏界面", BS_AUTOCHECKBOX, 135, 278, 145, 24, ID_HIDE_ON_STARTUP);
+    control(L"BUTTON", L"显示托盘图标", BS_AUTOCHECKBOX, 295, 278, 125, 24, ID_TRAY);
 
-    label(L"界面快捷键:", 20, 354, 80);
-    control(L"BUTTON", L"Ctrl", BS_AUTOCHECKBOX, 105, 350, 55, 24, ID_CTRL);
-    control(L"BUTTON", L"Alt", BS_AUTOCHECKBOX, 160, 350, 50, 24, ID_ALT);
-    control(L"BUTTON", L"Shift", BS_AUTOCHECKBOX, 210, 350, 60, 24, ID_SHIFT);
-    control(L"BUTTON", L"Win", BS_AUTOCHECKBOX, 270, 350, 60, 24, ID_WIN);
-    HWND combo = control(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 330, 348, 90, 200, ID_KEY);
+    label(L"界面快捷键:", 20, 318, 80);
+    control(L"BUTTON", L"Ctrl", BS_AUTOCHECKBOX, 105, 314, 55, 24, ID_CTRL);
+    control(L"BUTTON", L"Alt", BS_AUTOCHECKBOX, 160, 314, 50, 24, ID_ALT);
+    control(L"BUTTON", L"Shift", BS_AUTOCHECKBOX, 210, 314, 60, 24, ID_SHIFT);
+    control(L"BUTTON", L"Win", BS_AUTOCHECKBOX, 270, 314, 60, 24, ID_WIN);
+    HWND combo = control(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 330, 312, 90, 200, ID_KEY);
     for (int c = 'A'; c <= 'Z'; c++) {
         wchar_t s[2] = {(wchar_t)c, 0};
         int i = (int)SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)s);
@@ -286,12 +284,12 @@ static void create_controls(void) {
     }
     if (SendMessageW(combo, CB_GETCURSEL, 0, 0) == CB_ERR) SendMessageW(combo, CB_SETCURSEL, 5, 0);
 
-    control(L"BUTTON", L"保存设置", BS_DEFPUSHBUTTON, 20, 402, 95, 30, ID_SAVE);
-    control(L"BUTTON", L"打开服务", 0, 122, 402, 95, 30, ID_BROWSER);
-    control(L"BUTTON", L"高级设置", 0, 224, 402, 95, 30, ID_CONFIG);
-    control(L"BUTTON", L"隐藏后台", 0, 326, 402, 95, 30, ID_HIDE);
+    control(L"BUTTON", L"保存设置", BS_DEFPUSHBUTTON, 20, 366, 95, 30, ID_SAVE);
+    control(L"BUTTON", L"打开服务", 0, 122, 366, 95, 30, ID_BROWSER);
+    control(L"BUTTON", L"高级设置", 0, 224, 366, 95, 30, ID_CONFIG);
+    control(L"BUTTON", L"隐藏后台", 0, 326, 366, 95, 30, ID_HIDE);
     control(L"STATIC", L"服务状态：正在后台运行\r\n操作提示：关闭主界面只会隐藏程序。\r\n恢复界面：双击托盘图标或按界面快捷键。",
-            WS_BORDER | SS_LEFT | SS_NOPREFIX, 20, 449, 401, 68, ID_STATUS);
+            WS_BORDER | SS_LEFT | SS_NOPREFIX, 20, 413, 401, 68, ID_STATUS);
 
     apply_system_font();
 
@@ -389,7 +387,7 @@ int win_ui_run(void) {
     wc.hCursor = LoadCursorW(NULL, IDC_ARROW); wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
     RegisterClassW(&wc);
     g_hwnd = CreateWindowExW(0, APP_CLASS, APP_TITLE, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-                              CW_USEDEFAULT, CW_USEDEFAULT, 465, 587, NULL, NULL, wc.hInstance, NULL);
+                              CW_USEDEFAULT, CW_USEDEFAULT, 465, 551, NULL, NULL, wc.hInstance, NULL);
     if (!g_hwnd) return 1;
     create_controls(); add_tray();
     if (!register_hotkey_from_ui()) MessageBoxW(g_hwnd, L"默认快捷键被占用，请在配置窗口中修改。", APP_TITLE, MB_ICONWARNING);
