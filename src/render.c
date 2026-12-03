@@ -146,7 +146,7 @@ int render_virtual_root_html(server_config_t *cfg, strbuf_t *out) {
             sb_append_str(out, "<div style=\"display:flex;gap:6px\"><a class=\"btn\" href=\"/");
             sb_append_url_encoded_path(out, m->name);
             sb_append_str(out, "\">进入</a>");
-            if (cfg->allow_web_mount) {
+            if (cfg->allow_mkdir) {
                 sb_append_str(out, "<button class=\"btn btn-danger\" data-name=\"");
                 sb_append_html_escaped(out, m->name);
                 sb_append_str(out, "\" onclick=\"removeMount(this.getAttribute('data-name'))\">移除</button>");
@@ -157,7 +157,7 @@ int render_virtual_root_html(server_config_t *cfg, strbuf_t *out) {
     }
     cffs_mutex_unlock(&cfg->lock);
 
-    if (cfg->allow_web_mount) {
+    if (cfg->allow_web_mount || cfg->allow_mkdir) {
         sb_append_str(out,
             "<script>"
             "function toggleAddBox(){var b=document.getElementById('addBox');b.style.display=b.style.display==='none'?'block':'none';}"
