@@ -28,6 +28,7 @@ typedef struct {
 
     /* Windows desktop application settings. */
     bool start_with_windows;
+    bool hide_on_startup;
     bool show_tray_icon;
     int hotkey_modifiers;
     int hotkey_vk;

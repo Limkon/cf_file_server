@@ -20,6 +20,7 @@ void config_init_defaults(server_config_t *cfg) {
     cfg->allow_web_mount = true;
     cfg->allow_power_control = false;
     cfg->start_with_windows = true;
+    cfg->hide_on_startup = true;
     cfg->show_tray_icon = true;
     cfg->hotkey_modifiers = 0x0001 | 0x0002; /* MOD_ALT | MOD_CONTROL */
     cfg->hotkey_vk = 'F';
@@ -141,7 +142,9 @@ int config_save(server_config_t *cfg) {
         "# 功能开关 (1 = 开启, 0 = 关闭)\n"
         "allow_upload = %d\n"
         "allow_download = %d\n"
+        "# allow_mkdir 同时控制新建目录和移除空目录\n"
         "allow_mkdir = %d\n"
+        "# allow_delete 仅控制删除文件\n"
         "allow_delete = %d\n"
         "allow_web_mount = %d\n"
         "# 远程关机/重启属于高风险功能，默认关闭\n"
@@ -149,6 +152,7 @@ int config_save(server_config_t *cfg) {
         "[app]\n"
         "# Windows UI: 开机启动与显示/隐藏窗口的全局快捷键\n"
         "start_with_windows = %d\n"
+        "hide_on_startup = %d\n"
         "show_tray_icon = %d\n"
         "hotkey_modifiers = %d\n"
         "hotkey_vk = %d\n\n"
@@ -167,6 +171,7 @@ int config_save(server_config_t *cfg) {
         cfg->allow_web_mount ? 1 : 0,
         cfg->allow_power_control ? 1 : 0,
         cfg->start_with_windows ? 1 : 0,
+        cfg->hide_on_startup ? 1 : 0,
         cfg->show_tray_icon ? 1 : 0,
         cfg->hotkey_modifiers,
         cfg->hotkey_vk
