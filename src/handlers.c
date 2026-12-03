@@ -277,10 +277,6 @@ static void handle_api_mkdir(server_config_t *cfg, sock_t client, const http_req
 }
 
 static void handle_api_delete(server_config_t *cfg, sock_t client, const http_request_t *req) {
-    if (!cfg->allow_delete) {
-        send_json_err(client, 403, "当前配置已禁用删除功能（可在 config.ini 开启 allow_delete = 1）");
-        return;
-    }
     char vpath[CFFS_MAX_PATH] = {0};
     if (query_get_param(req->query, "path", vpath, sizeof(vpath)) != 0) {
         send_json_err(client, 400, "缺少 path 参数");
@@ -290,6 +286,18 @@ static void handle_api_delete(server_config_t *cfg, sock_t client, const http_re
     resolved_path_t res;
     if (path_guard_resolve(cfg, vpath, &res) != 0 || res.is_virtual_root || res.is_mount_root) {
         send_json_err(client, 403, "不允许删除挂载根目录");
+        return;
+    }
+
+    fs_info_t info;
+    if (fs_stat_utf8(res.real_path, &info) != 0 || !info.exists) {
+        send_json_err(client, 404, "目标不存在");
+        return;
+    }
+    if (info.is_dir ? !cfg->allow_mkdir : !cfg->allow_delete) {
+        send_json_err(client, 403, info.is_dir
+            ? "当前配置已禁用移除目录功能（由 allow_mkdir 控制）"
+            : "当前配置已禁用删除文件功能（由 allow_delete 控制）");
         return;
     }
 

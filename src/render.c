@@ -369,7 +369,7 @@ int render_directory_html(server_config_t *cfg, const resolved_path_t *dir_res, 
             sb_append_url_encoded_path(out, item_vpath);
             sb_append_str(out, it->is_dir ? "?download=zip\">打包下载</a>" : "?dl=1\">下载</a>");
         }
-        if (cfg->allow_delete) {
+        if ((it->is_dir && cfg->allow_mkdir) || (!it->is_dir && cfg->allow_delete)) {
             sb_append_str(out, "<button class=\"btn btn-danger\" data-target=\"");
             sb_append_html_escaped(out, item_vpath);
             sb_append_str(out, "\" data-label=\"");
