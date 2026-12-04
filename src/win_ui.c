@@ -423,19 +423,34 @@ static void acct_get_text(int id, char *out, int cap) {
 
 /* 权限位转可读文本，如 "下载 上传"；无权限时显示 "仅浏览"。 */
 static void format_acct_perms(unsigned perms, wchar_t *buf, int cap) {
-    buf[0] = L'\0';
+    if (!buf || cap <= 0) return;
     static const struct { unsigned bit; const wchar_t *text; } items[] = {
         { ACCT_P_DOWNLOAD, L"下载" }, { ACCT_P_UPLOAD, L"上传" },
         { ACCT_P_MKDIR, L"新建目录" }, { ACCT_P_DELETE, L"删除" },
         { ACCT_P_POWER, L"关机/重启" },
     };
+    buf[0] = L'\0';
+    size_t used = 0;                       /* characters written, NUL excluded */
+    const size_t max = (size_t)cap - 1;
     for (size_t i = 0; i < sizeof(items) / sizeof(items[0]); i++) {
-        if (perms & items[i].bit) {
-            if (buf[0]) wcscat(buf, L" ");
-            wcscat(buf, items[i].text);
+        if (!(perms & items[i].bit)) continue;
+        if (used) {
+            if (used + 1 > max) break;
+            buf[used++] = L' ';
         }
+        size_t len = wcslen(items[i].text);
+        if (used + len > max) break;
+        memcpy(buf + used, items[i].text, len * sizeof(wchar_t));
+        used += len;
+        buf[used] = L'\0';
     }
-    if (!buf[0]) wcscpy(buf, L"仅浏览");
+    if (used == 0) {
+        const wchar_t *fallback = L"仅浏览";
+        size_t len = wcslen(fallback);
+        if (len > max) len = max;
+        memcpy(buf, fallback, len * sizeof(wchar_t));
+        buf[len] = L'\0';
+    }
 }
 
 static void acct_refresh_list(void) {
@@ -623,7 +638,7 @@ static void open_accounts_window(void) {
         wc.hInstance = GetModuleHandleW(NULL);
         wc.lpszClassName = L"CFFileServerAccounts";
         wc.hIcon = LoadIconW(wc.hInstance, MAKEINTRESOURCEW(IDI_APPICON));
-        wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+        wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
         wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
         RegisterClassW(&wc);
         registered = true;
@@ -1039,7 +1054,7 @@ int win_ui_run(void) {
     wc.lpfnWndProc = window_proc; wc.hInstance = GetModuleHandleW(NULL);
     wc.lpszClassName = APP_CLASS;
     wc.hIcon = LoadIconW(wc.hInstance, MAKEINTRESOURCEW(IDI_APPICON));
-    wc.hCursor = LoadCursorW(NULL, IDC_ARROW); wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+    wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW); wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
     RegisterClassW(&wc);
     g_hwnd = CreateWindowExW(0, APP_CLASS, APP_TITLE, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
                               CW_USEDEFAULT, CW_USEDEFAULT, UI_CLIENT_W + 16, UI_CLIENT_H + 39, NULL, NULL, wc.hInstance, NULL);
