@@ -21,6 +21,7 @@
 #define APP_CLASS L"CFFileServerWindow"
 #define APP_TITLE L"私有文件服务助手"
 #define WM_TRAY (WM_APP + 1)
+#define WM_CFFS_SHOWME (WM_APP + 2)
 #define HOTKEY_ID 100
 #define TRAY_ID 101
 #define ID_SAVE 200
@@ -383,6 +384,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             }
             return 0;
         }
+        case WM_CFFS_SHOWME: show_window(); return 0;
         case WM_CLOSE: ShowWindow(hwnd, SW_HIDE); return 0;
         case WM_DESTROY:
             UnregisterHotKey(hwnd, HOTKEY_ID);
@@ -405,7 +407,16 @@ int win_ui_run(void) {
     if (is_startup_invocation() && g_server_owned_by_service) return 0;
     g_instance_mutex = CreateMutexW(NULL, TRUE, L"Local\\CFFileServerSingleInstance");
     if (!g_instance_mutex || GetLastError() == ERROR_ALREADY_EXISTS) {
-        MessageBoxW(NULL, L"CF File Server 已经在运行，请查看系统托盘。", APP_TITLE, MB_OK | MB_ICONINFORMATION);
+        /* 重复运行：唤起已运行实例的主界面后直接退出（FindWindow 可找到隐藏窗口）。
+         * 新进程拥有前台权限，先同步通知老窗口显示，再由本进程将其置前。 */
+        HWND existing = FindWindowW(APP_CLASS, NULL);
+        if (existing) {
+            SendMessageW(existing, WM_CFFS_SHOWME, 0, 0);
+            SetForegroundWindow(existing);
+        } else {
+            MessageBoxW(NULL, L"CF File Server 已经在运行，请查看系统托盘。", APP_TITLE, MB_OK | MB_ICONINFORMATION);
+        }
+        if (g_instance_mutex) CloseHandle(g_instance_mutex);
         return 0;
     }
     if (platform_init() != 0) return 1;
