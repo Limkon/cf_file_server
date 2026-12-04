@@ -28,11 +28,21 @@ static const char *COMMON_CSS =
     ".btn-primary{background:#2563eb;color:#fff}"
     ".btn-danger{background:#fee2e2;color:#dc2626}"
     ".card{background:#fff;border-radius:12px;box-shadow:0 2px 10px rgba(15,23,42,.05);overflow:hidden}"
-    ".grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:clamp(10px,1.5vw,14px)}"
+    /* A lone card used to stretch to the full 1200px wrap, leaving ~1000px of
+     * empty space between the status badge and the buttons. Cap the column
+     * width instead: one mount now gets a normal 360px card, several still
+     * fill the row. */
+    ".grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),360px));"
+    "justify-content:start;gap:clamp(10px,1.5vw,14px)}"
     ".drive-card{background:#fff;border-radius:12px;padding:16px 18px;box-shadow:0 2px 10px rgba(15,23,42,.05);"
     "display:flex;flex-direction:column;justify-content:space-between;gap:10px;border:1px solid #e2e8f0;transition:.15s}"
     ".drive-card:hover{border-color:#93c5fd;transform:translateY(-1px)}"
-    ".drive-title{font-size:17px;font-weight:700;color:#0f172a;text-decoration:none;display:flex;align-items:center;gap:8px}"
+    ".drive-title{font-size:17px;font-weight:700;color:#0f172a;text-decoration:none;display:flex;align-items:center;gap:10px;min-width:0}"
+    /* Fixed square icon: an inline emoji inherits the 17px font size, so it
+     * never looked like an icon and the title row read as one long line.
+     * width == height and flex:0 0 auto keep it square whatever the title is. */
+    ".drive-ico{flex:0 0 auto;width:36px;height:36px;border-radius:9px;background:#eff6ff;"
+    "display:grid;place-items:center;font-size:18px;line-height:1}"
     ".drive-path{font-size:12px;color:#64748b;word-break:break-all;background:#f8fafc;padding:4px 8px;border-radius:6px}"
     ".badge-ok{font-size:12px;color:#16a34a;font-weight:600}.badge-off{font-size:12px;color:#dc2626;font-weight:600}"
     "table{width:100%;border-collapse:collapse}"
@@ -61,6 +71,7 @@ static const char *MOBILE_CSS =
     ".toolbar input[type=text]{grid-column:1/-1;width:100%;min-width:0}.toolbar .btn,.toolbar button{justify-content:center;width:100%;padding:9px 8px}"
     ".crumbs{padding:9px 10px;flex-wrap:nowrap;overflow-x:auto;white-space:nowrap;-webkit-overflow-scrolling:touch}"
     ".grid{grid-template-columns:1fr;gap:10px}.drive-card{padding:14px}.drive-title{font-size:16px}"
+    ".drive-ico{width:32px;height:32px;border-radius:8px;font-size:16px}"
     "#addBox input{width:100%!important;min-width:0!important}#addBox .btn{width:100%;justify-content:center}"
     ".card{background:transparent;box-shadow:none;overflow:visible}table,tbody{display:block;width:100%}thead{display:none}"
     "tbody{display:grid;gap:9px}tbody tr{display:block;background:#fff;border:1px solid #e2e8f0;border-radius:10px;"
@@ -76,7 +87,8 @@ static const char *MOBILE_CSS =
     ".modal-box{padding:12px;max-height:94dvh}.modal-body{min-height:140px}"
     "}"
     "@media(max-width:420px){.toolbar{grid-template-columns:1fr}.toolbar input[type=text]{grid-column:1}.actions{gap:4px}"
-    ".actions .btn{padding:6px 8px}.drive-card>div:last-child{flex-wrap:wrap;gap:8px}.modal-head{gap:8px}}"
+    ".actions .btn{padding:6px 8px}.drive-card>div:last-child{flex-wrap:wrap;gap:8px}.modal-head{gap:8px}"
+    ".drive-ico{width:28px;height:28px;border-radius:7px;font-size:14px}}"
     /* Touch ergonomics: bigger tap targets, safe-area padding for notched phones. */
     "@media(max-width:768px){"
     ".actions .btn,.actions a.btn{min-height:40px;display:inline-flex;align-items:center}"
@@ -272,11 +284,11 @@ int render_virtual_root_html(server_config_t *cfg, const http_request_t *req, st
 
             sb_append_str(out, "<div class=\"drive-card\"><div><a class=\"drive-title\" href=\"/");
             sb_append_url_encoded_path(out, m->name);
-            sb_append_str(out, "\">&#128190; ");
+            sb_append_str(out, "\"><span class=\"drive-ico\">&#128190;</span>");
             sb_append_html_escaped(out, m->name);
             sb_append_str(out, "</a><div class=\"drive-path\" style=\"margin-top:8px\">路径: ");
             sb_append_html_escaped(out, m->raw_path);
-            sb_append_str(out, "</div></div><div style=\"display:flex;justify-content:space-between;align-items:center\">");
+            sb_append_str(out, "</div></div><div style=\"display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap\">");
             if (ok) {
                 sb_append_str(out, "<span class=\"badge-ok\">&#9679; 在线可访问</span>");
             } else {
