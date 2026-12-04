@@ -52,6 +52,7 @@
 #define ID_HIDE_ON_STARTUP 322
 #define ID_DELPASS 323
 #define ID_POWERPASS 324
+#define ID_AUDIT 325
 
 static server_config_t g_cfg;
 static HWND g_hwnd;
@@ -304,6 +305,7 @@ static void save_settings(void) {
     g_cfg.allow_mkdir = IsDlgButtonChecked(g_hwnd, ID_MKDIR) == BST_CHECKED;
     g_cfg.allow_delete = IsDlgButtonChecked(g_hwnd, ID_DELETE) == BST_CHECKED;
     g_cfg.allow_power_control = IsDlgButtonChecked(g_hwnd, ID_POWER) == BST_CHECKED;
+    g_cfg.enable_audit_log = IsDlgButtonChecked(g_hwnd, ID_AUDIT) == BST_CHECKED;
     g_cfg.start_with_windows = IsDlgButtonChecked(g_hwnd, ID_STARTUP) == BST_CHECKED;
     g_cfg.hide_on_startup = IsDlgButtonChecked(g_hwnd, ID_HIDE_ON_STARTUP) == BST_CHECKED;
     g_cfg.show_tray_icon = IsDlgButtonChecked(g_hwnd, ID_TRAY) == BST_CHECKED;
@@ -390,6 +392,7 @@ static void create_controls(void) {
     control(L"BUTTON", L"删除", BS_AUTOCHECKBOX, 315, 242, 50, 24, ID_DELETE);
     label(L"远程控制:", 20, 282, 80);
     control(L"BUTTON", L"允许关机 / 重启", BS_AUTOCHECKBOX, 105, 278, 145, 24, ID_POWER);
+    control(L"BUTTON", L"记录操作日志", BS_AUTOCHECKBOX, 260, 278, 130, 24, ID_AUDIT);
     label(L"系统服务:", 20, 318, 80);
     control(L"STATIC", L"未安装", SS_CENTERIMAGE, 105, 314, 145, 24, ID_SERVICE_STATUS);
     control(L"BUTTON", L"安装", 0, 260, 312, 75, 26, ID_SERVICE_INSTALL);
@@ -422,6 +425,7 @@ static void create_controls(void) {
     CheckDlgButton(g_hwnd, ID_MKDIR, g_cfg.allow_mkdir ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_hwnd, ID_DELETE, g_cfg.allow_delete ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_hwnd, ID_POWER, g_cfg.allow_power_control ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_hwnd, ID_AUDIT, g_cfg.enable_audit_log ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_hwnd, ID_STARTUP, g_cfg.start_with_windows ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_hwnd, ID_HIDE_ON_STARTUP, g_cfg.hide_on_startup ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_hwnd, ID_TRAY, g_cfg.show_tray_icon ? BST_CHECKED : BST_UNCHECKED);

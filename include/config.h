@@ -31,6 +31,8 @@ typedef struct {
     bool allow_delete;
     bool allow_web_mount;
     bool allow_power_control;
+    /* Operation audit log switch (writes audit.log next to config file). */
+    bool enable_audit_log;
 
     /* Windows desktop application settings. */
     bool start_with_windows;
