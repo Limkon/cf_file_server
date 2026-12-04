@@ -74,8 +74,9 @@ def main() -> int:
 
     proc = subprocess.Popen(
         [str(binary), "-c", str(cfg)],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
         cwd=str(ROOT),
     )
     problems: list[str] = []
@@ -86,7 +87,11 @@ def main() -> int:
         ready = False
         for _ in range(100):
             if proc.poll() is not None:
+                out = proc.stdout.read() if proc.stdout else ""
                 print("::error::服务进程提前退出，无法检查页面")
+                print("--- 服务输出 ---")
+                print((out or "(无输出)")[:2000])
+                print(f"--- 退出码 {proc.returncode} ---")
                 return 1
             try:
                 probe = urllib.request.Request(f"http://127.0.0.1:{PORT}/")
