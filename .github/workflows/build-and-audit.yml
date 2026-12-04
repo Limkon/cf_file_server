@@ -26,6 +26,14 @@ jobs:
           make clean
           make CFLAGS="-O2 -Wall -Wextra -Wpedantic -Werror -std=gnu11 -Iinclude"
 
+      - name: Check embedded page JavaScript parses
+        run: |
+          # A single stray backslash in a C string literal once emitted a real
+          # newline inside a JS string, breaking the whole <script> block and
+          # silently disabling every row action (rename/move/copy/share/delete).
+          node --version
+          python3 scripts/check_web_js.py
+
       - name: Compile with strict warnings (OpenSSL / HTTPS enabled)
         run: |
           make clean
