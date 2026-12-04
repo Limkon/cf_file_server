@@ -115,6 +115,14 @@ int http_read_request_headers(sock_t client, http_request_t *req) {
             req->content_length = (uint64_t)strtoull(hval, NULL, 10);
         } else if (strncasecmp_c(hname, "X-CFFS-Power-Confirm", 20) == 0) {
             snprintf(req->power_confirm_header, sizeof(req->power_confirm_header), "%s", hval);
+        } else if (strncasecmp_c(hname, "X-CFFS-Delete-Password", 22) == 0) {
+            snprintf(req->delete_pass_header, sizeof(req->delete_pass_header), "%s", hval);
+        } else if (strncasecmp_c(hname, "CF-Connecting-IP", 16) == 0) {
+            snprintf(req->cf_connecting_ip, sizeof(req->cf_connecting_ip), "%s", hval);
+        } else if (strncasecmp_c(hname, "X-Forwarded-For", 15) == 0) {
+            snprintf(req->x_forwarded_for, sizeof(req->x_forwarded_for), "%s", hval);
+        } else if (strncasecmp_c(hname, "X-Real-IP", 9) == 0) {
+            snprintf(req->x_real_ip, sizeof(req->x_real_ip), "%s", hval);
         }
     }
 
@@ -187,7 +195,8 @@ int http_send_json(sock_t client, int status, const char *json_str) {
     const char *st = (status == 200) ? "OK" :
                      (status == 400) ? "Bad Request" :
                      (status == 403) ? "Forbidden" :
-                     (status == 404) ? "Not Found" : "Error";
+                     (status == 404) ? "Not Found" :
+                     (status == 429) ? "Too Many Requests" : "Error";
     return http_send_response(client, status, st,
                               "application/json; charset=utf-8",
                               "Cache-Control: no-store\r\n",
@@ -202,7 +211,8 @@ int http_send_html(sock_t client, int status, const char *html_str, size_t html_
                               html_str, html_len);
 }
 
-int http_send_error(sock_t client, int status, const char *status_text, const char *msg) {
+int http_send_error_with_extra(sock_t client, int status, const char *status_text,
+                               const char *msg, const char *extra_headers) {
     strbuf_t sb;
     sb_init(&sb, 512);
     sb_appendf(&sb,
@@ -217,7 +227,16 @@ int http_send_error(sock_t client, int status, const char *status_text, const ch
         status, status_text, status, status_text);
     sb_append_html_escaped(&sb, msg ? msg : status_text);
     sb_append_str(&sb, "</p><p><a href=\"/\">返回首页</a></p></div></body></html>");
-    int rc = http_send_html(client, status, sb.data, sb.len);
+    char extra[256];
+    snprintf(extra, sizeof(extra), "Cache-Control: no-store\r\n%s",
+             extra_headers ? extra_headers : "");
+    int rc = http_send_response(client, status, status_text,
+                                "text/html; charset=utf-8",
+                                extra, sb.data, sb.len);
     sb_free(&sb);
     return rc;
+}
+
+int http_send_error(sock_t client, int status, const char *status_text, const char *msg) {
+    return http_send_error_with_extra(client, status, status_text, msg, NULL);
 }

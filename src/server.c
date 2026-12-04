@@ -1,4 +1,5 @@
 #include "server.h"
+#include "auth.h"
 #include "handlers.h"
 #include "http.h"
 
@@ -9,12 +10,15 @@
 typedef struct {
     server_config_t *cfg;
     sock_t client;
+    char peer_ip[64];
 } client_worker_t;
 
 static void client_worker_fn(void *arg) {
     client_worker_t *w = (client_worker_t *)arg;
     sock_t client = w->client;
     server_config_t *cfg = w->cfg;
+    char peer_ip[64];
+    snprintf(peer_ip, sizeof(peer_ip), "%s", w->peer_ip);
     free(w);
 
     sock_set_timeouts(client, 30000);
@@ -22,7 +26,7 @@ static void client_worker_fn(void *arg) {
     http_request_t *req = (http_request_t *)malloc(sizeof(*req));
     if (req) {
         if (http_read_request_headers(client, req) == 0) {
-            handle_http_request(cfg, client, req);
+            handle_http_request(cfg, client, req, peer_ip);
         }
         free(req);
     }
@@ -31,6 +35,8 @@ static void client_worker_fn(void *arg) {
 }
 
 int server_run_forever(server_config_t *cfg) {
+    auth_bruteforce_init();
+
     sock_t listen_fd = socket(AF_INET, SOCK_STREAM, 0);
     if (listen_fd == INVALID_SOCK) {
         fprintf(stderr, "[错误] 无法创建监听套接字\n");
@@ -74,8 +80,12 @@ int server_run_forever(server_config_t *cfg) {
     printf("  当前配置文件   : %s\n", cfg->config_file);
     if (cfg->password[0] != '\0') {
         printf("  登录账号       : %s  (密码见 config.ini)\n", cfg->username);
+        printf("  防暴破保护     : 已启用（3次错误封禁10分钟，升级30/60分钟）\n");
     } else {
         printf("  登录验证       : 未开启密码保护 (建议在 config.ini 设置 password)\n");
+    }
+    if (cfg->delete_password[0] != '\0') {
+        printf("  删除保护       : 已启用删除密码，每次删除需验证\n");
     }
     printf("  已挂载目录数   : %d 个\n", cfg->mount_count);
     for (int i = 0; i < cfg->mount_count; i++) {
@@ -96,6 +106,11 @@ int server_run_forever(server_config_t *cfg) {
             continue;
         }
 
+        char peer_ip[64] = {0};
+        if (inet_ntop(AF_INET, &caddr.sin_addr, peer_ip, sizeof(peer_ip)) == NULL) {
+            snprintf(peer_ip, sizeof(peer_ip), "unknown");
+        }
+
         client_worker_t *w = (client_worker_t *)malloc(sizeof(*w));
         if (!w) {
             sock_close(client);
@@ -103,6 +118,7 @@ int server_run_forever(server_config_t *cfg) {
         }
         w->cfg = cfg;
         w->client = client;
+        snprintf(w->peer_ip, sizeof(w->peer_ip), "%s", peer_ip);
 
         if (cffs_thread_detach_spawn(client_worker_fn, w) != 0) {
             free(w);

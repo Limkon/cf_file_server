@@ -16,6 +16,11 @@ typedef struct {
     char auth_header[512];
     char range_header[256];
     char power_confirm_header[64];
+    char delete_pass_header[256];
+    /* Reverse-proxy client IP hints (Cloudflare Tunnel / cloudflared). */
+    char cf_connecting_ip[128];
+    char x_forwarded_for[512];
+    char x_real_ip[128];
     uint64_t content_length;
 
     /* Buffered body tail read together with headers */
@@ -35,5 +40,7 @@ int http_send_response(sock_t client, int status, const char *status_text,
 int http_send_json(sock_t client, int status, const char *json_str);
 int http_send_html(sock_t client, int status, const char *html_str, size_t html_len);
 int http_send_error(sock_t client, int status, const char *status_text, const char *msg);
+int http_send_error_with_extra(sock_t client, int status, const char *status_text,
+                               const char *msg, const char *extra_headers);
 
 #endif /* CFFS_HTTP_H */

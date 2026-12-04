@@ -13,6 +13,7 @@ void config_init_defaults(server_config_t *cfg) {
     snprintf(cfg->title, sizeof(cfg->title), "私有文件中心");
     snprintf(cfg->username, sizeof(cfg->username), "admin");
     snprintf(cfg->password, sizeof(cfg->password), "admin123456");
+    cfg->delete_password[0] = '\0';
     cfg->allow_upload = true;
     cfg->allow_download = true;
     cfg->allow_mkdir = true;
@@ -138,7 +139,9 @@ int config_save(server_config_t *cfg) {
         "title = %s\n\n"
         "# 访问账号与密码 (强烈建议修改默认密码！若 password 留空则不设密码)\n"
         "username = %s\n"
-        "password = %s\n\n"
+        "password = %s\n"
+        "# 删除密码：留空表示不启用；设置后将开启删除功能，但每次删除都必须输入该密码\n"
+        "delete_password = %s\n\n"
         "# 功能开关 (1 = 开启, 0 = 关闭)\n"
         "allow_upload = %d\n"
         "allow_download = %d\n"
@@ -164,6 +167,7 @@ int config_save(server_config_t *cfg) {
         cfg->title,
         cfg->username,
         cfg->password,
+        cfg->delete_password,
         cfg->allow_upload ? 1 : 0,
         cfg->allow_download ? 1 : 0,
         cfg->allow_mkdir ? 1 : 0,
@@ -252,6 +256,8 @@ int config_load_or_create(server_config_t *cfg, const char *path) {
                 snprintf(cfg->username, sizeof(cfg->username), "%s", val);
             } else if (strcmp(key, "password") == 0) {
                 snprintf(cfg->password, sizeof(cfg->password), "%s", val);
+            } else if (strcmp(key, "delete_password") == 0) {
+                snprintf(cfg->delete_password, sizeof(cfg->delete_password), "%s", val);
             } else if (strcmp(key, "allow_upload") == 0) {
                 cfg->allow_upload = parse_bool(val);
             } else if (strcmp(key, "allow_download") == 0) {
@@ -268,6 +274,8 @@ int config_load_or_create(server_config_t *cfg, const char *path) {
         } else if (strcmp(section, "app") == 0) {
             if (strcmp(key, "start_with_windows") == 0) {
                 cfg->start_with_windows = parse_bool(val);
+            } else if (strcmp(key, "hide_on_startup") == 0) {
+                cfg->hide_on_startup = parse_bool(val);
             } else if (strcmp(key, "show_tray_icon") == 0) {
                 cfg->show_tray_icon = parse_bool(val);
             } else if (strcmp(key, "hotkey_modifiers") == 0) {

@@ -95,6 +95,10 @@ int render_virtual_root_html(server_config_t *cfg, strbuf_t *out) {
     sb_append_str(out, "<div class=\"topbar\"><a class=\"brand\" href=\"/\">&#128187; ");
     sb_append_html_escaped(out, cfg->title);
     sb_append_str(out, "</a><div class=\"toolbar\">");
+    sb_append_str(out,
+        "<input type=\"text\" id=\"qSearch\" placeholder=\"全盘搜索文件名...\" "
+        "onkeydown=\"if(event.key==='Enter')goSearchRoot()\">"
+        "<button class=\"btn\" onclick=\"goSearchRoot()\">&#128269; 搜索</button>");
     if (cfg->allow_web_mount) {
         sb_append_str(out, "<button class=\"btn btn-primary\" onclick=\"toggleAddBox()\">+ 添加访问目录 / 磁盘</button>");
     }
@@ -190,6 +194,15 @@ int render_virtual_root_html(server_config_t *cfg, strbuf_t *out) {
             "</script>");
     }
 
+    sb_append_str(out,
+        "<script>"
+        "function goSearchRoot(){"
+        "var q=document.getElementById('qSearch').value.trim();"
+        "if(!q){alert('请输入搜索关键词');return;}"
+        "location.href='/search?q='+encodeURIComponent(q)+'&path='+encodeURIComponent('/');"
+        "}"
+        "</script>");
+
     sb_append_str(out, "</div></body></html>");
     return 0;
 }
@@ -260,7 +273,11 @@ int render_directory_html(server_config_t *cfg, const resolved_path_t *dir_res, 
     sb_append_str(out, "<div class=\"topbar\"><a class=\"brand\" href=\"/\">&#128187; ");
     sb_append_html_escaped(out, cfg->title);
     sb_append_str(out, "</a><div class=\"toolbar\">"
-                       "<input type=\"text\" id=\"qFilter\" placeholder=\"搜索当前目录...\" oninput=\"filterRows()\">");
+                       "<input type=\"text\" id=\"qFilter\" placeholder=\"过滤当前目录...\" oninput=\"filterRows()\">"
+                       "<input type=\"text\" id=\"qSearch\" placeholder=\"递归搜索文件名...\" "
+                       "onkeydown=\"if(event.key==='Enter')goSearch(false)\">"
+                       "<button class=\"btn\" onclick=\"goSearch(false)\">&#128269; 搜本目录</button>"
+                       "<button class=\"btn\" onclick=\"goSearch(true)\">搜全部</button>");
     if (cfg->allow_mkdir) {
         sb_append_str(out, "<button class=\"btn\" onclick=\"createSubDir()\">&#128193; 新建文件夹</button>");
     }
@@ -369,7 +386,10 @@ int render_directory_html(server_config_t *cfg, const resolved_path_t *dir_res, 
             sb_append_url_encoded_path(out, item_vpath);
             sb_append_str(out, it->is_dir ? "?download=zip\">打包下载</a>" : "?dl=1\">下载</a>");
         }
-        if ((it->is_dir && cfg->allow_mkdir) || (!it->is_dir && cfg->allow_delete)) {
+        bool need_del_pass = (cfg->delete_password[0] != '\0');
+        bool can_del = (it->is_dir && (cfg->allow_mkdir || need_del_pass)) ||
+                       (!it->is_dir && (cfg->allow_delete || need_del_pass));
+        if (can_del) {
             sb_append_str(out, "<button class=\"btn btn-danger\" data-target=\"");
             sb_append_html_escaped(out, item_vpath);
             sb_append_str(out, "\" data-label=\"");
@@ -403,14 +423,22 @@ int render_directory_html(server_config_t *cfg, const resolved_path_t *dir_res, 
     /* Client JS: Instant filter, mkdir, delete, preview, and 20MB auto-chunked upload */
     sb_append_str(out, "<script>\nconst CUR_PATH = \"");
     sb_append_json_escaped(out, dir_res->clean_vpath);
+    sb_append_str(out, "\";\nconst REQUIRE_DEL_PASS = ");
+    sb_append_str(out, (cfg->delete_password[0] != '\0') ? "true" : "false");
     sb_append_str(out,
-        "\";\n"
+        ";\n"
         "function filterRows(){\n"
         "  const q = document.getElementById('qFilter').value.toLowerCase();\n"
         "  document.querySelectorAll('.frow').forEach(tr => {\n"
         "    const n = (tr.getAttribute('data-name')||'').toLowerCase();\n"
         "    tr.style.display = n.includes(q) ? '' : 'none';\n"
         "  });\n"
+        "}\n"
+        "function goSearch(allMounts){\n"
+        "  const q = document.getElementById('qSearch').value.trim();\n"
+        "  if(!q){alert('请输入搜索关键词');return;}\n"
+        "  const base = allMounts ? '/' : CUR_PATH;\n"
+        "  location.href='/search?q='+encodeURIComponent(q)+'&path='+encodeURIComponent(base);\n"
         "}\n"
         "async function createSubDir(){\n"
         "  const name = prompt('请输入新建文件夹名称:');\n"
@@ -424,7 +452,13 @@ int render_directory_html(server_config_t *cfg, const resolved_path_t *dir_res, 
         "  const target = btn.getAttribute('data-target');\n"
         "  const label = btn.getAttribute('data-label');\n"
         "  if(!confirm('确定要永久删除「'+label+'」吗？')) return;\n"
-        "  const r = await fetch('/api/delete?path='+encodeURIComponent(target), {method:'POST'});\n"
+        "  let headers = {};\n"
+        "  if(REQUIRE_DEL_PASS){\n"
+        "    const delpass = prompt('请输入删除密码:');\n"
+        "    if(delpass === null) return;\n"
+        "    headers = {'X-CFFS-Delete-Password': delpass};\n"
+        "  }\n"
+        "  const r = await fetch('/api/delete?path='+encodeURIComponent(target), {method:'POST', headers: headers});\n"
         "  const j = await r.json();\n"
         "  if(!j.ok){ alert(j.error||'删除失败（文件夹需为空才能删除）'); return; }\n"
         "  location.reload();\n"
@@ -488,6 +522,175 @@ int render_directory_html(server_config_t *cfg, const resolved_path_t *dir_res, 
         "    uploadSelected(e.dataTransfer.files);\n"
         "  }\n"
         "});\n"
+        "</script></div></body></html>");
+
+    return 0;
+}
+
+int render_search_html(server_config_t *cfg, const char *base_vpath, const char *keyword,
+                       const search_results_t *results, const char *err_msg, strbuf_t *out) {
+    sb_init(out, 16384);
+    append_html_head(out, "文件搜索");
+
+    sb_append_str(out, "<div class=\"topbar\"><a class=\"brand\" href=\"/\">&#128187; ");
+    sb_append_html_escaped(out, cfg->title);
+    sb_append_str(out, "</a><div class=\"toolbar\">"
+                       "<input type=\"text\" id=\"qSearch\" placeholder=\"搜索文件名...\" value=\"");
+    sb_append_html_escaped(out, keyword ? keyword : "");
+    sb_append_str(out, "\" onkeydown=\"if(event.key==='Enter')goSearch()\">"
+                       "<button class=\"btn btn-primary\" onclick=\"goSearch()\">&#128269; 搜索</button>"
+                       "<a class=\"btn\" href=\"/\">返回首页</a>"
+                       "</div></div>");
+
+    sb_append_str(out, "<div class=\"crumbs\"><a href=\"/\">&#127968; 全部磁盘</a>"
+                       "<span class=\"sep\">/</span><span>文件搜索（范围仅限已挂载目录）</span></div>");
+
+    /* Scope selector */
+    sb_append_str(out, "<div class=\"card\" style=\"padding:14px 16px;margin-bottom:14px\">"
+                       "<div style=\"display:flex;flex-wrap:wrap;gap:8px;align-items:center\">"
+                       "<span style=\"font-weight:700\">搜索范围：</span>"
+                       "<select id=\"scopeSel\" style=\"padding:8px 12px;border:1px solid #cbd5e1;border-radius:8px;font-size:14px;max-width:100%\">");
+    sb_append_str(out, "<option value=\"/\">全部已挂载目录</option>");
+    cffs_mutex_lock(&cfg->lock);
+    for (int i = 0; i < cfg->mount_count; i++) {
+        char mv[160];
+        snprintf(mv, sizeof(mv), "/%s", cfg->mounts[i].name);
+        bool selected = (base_vpath && strcmp(base_vpath, mv) == 0) ||
+                        (base_vpath && strncmp(base_vpath, mv, strlen(mv)) == 0 &&
+                         (base_vpath[strlen(mv)] == '/' || base_vpath[strlen(mv)] == '\0'));
+        sb_append_str(out, "<option value=\"");
+        sb_append_html_escaped(out, mv);
+        sb_append_str(out, selected ? "\" selected>" : "\">");
+        sb_append_html_escaped(out, cfg->mounts[i].name);
+        sb_append_str(out, "</option>");
+    }
+    cffs_mutex_unlock(&cfg->lock);
+    sb_append_str(out, "</select>");
+    if (base_vpath && strcmp(base_vpath, "/") != 0) {
+        sb_append_str(out, "<span style=\"font-size:13px;color:#64748b\">当前：");
+        sb_append_html_escaped(out, base_vpath);
+        sb_append_str(out, "（<a href=\"/search?q=");
+        sb_append_url_encoded_path(out, keyword ? keyword : "");
+        sb_append_str(out, "&path=%2F\">改搜全部</a>）</span>");
+    }
+    sb_append_str(out, "</div>");
+    sb_append_str(out, "<div style=\"font-size:12px;color:#64748b;margin-top:8px\">"
+                       "仅按文件名模糊匹配（不区分大小写），最多显示 200 条结果；大目录首次搜索可能需要几秒。</div></div>");
+
+    if (err_msg) {
+        sb_append_str(out, "<div class=\"card\" style=\"padding:28px;text-align:center;color:#dc2626\">");
+        sb_append_html_escaped(out, err_msg);
+        sb_append_str(out, "</div>");
+    } else if (!results) {
+        sb_append_str(out, "<div class=\"card\" style=\"padding:28px;text-align:center;color:#64748b\">"
+                           "请输入关键词后点击搜索。</div>");
+    } else if (results->count == 0) {
+        sb_append_str(out, "<div class=\"card\" style=\"padding:28px;text-align:center;color:#64748b\">"
+                           "未找到匹配「");
+        sb_append_html_escaped(out, keyword ? keyword : "");
+        sb_append_str(out, "」的文件或文件夹。</div>");
+    } else {
+        sb_appendf(out, "<div class=\"card\" style=\"padding:12px 16px;margin-bottom:12px;font-size:13px;color:#475569\">"
+                        "找到 %u 条结果（已扫描 %u 项）",
+                   (unsigned)results->count, (unsigned)results->visited);
+        if (results->truncated) {
+            sb_append_str(out, "，<span style=\"color:#dc2626;font-weight:700\">结果过多仅显示前 200 条，请缩小范围或细化关键词</span>");
+        }
+        sb_append_str(out, "</div>");
+        sb_append_str(out,
+            "<div class=\"card\"><table><thead><tr>"
+            "<th>名称</th><th class=\"hide-sm\">所在位置</th>"
+            "<th style=\"width:110px\">大小</th>"
+            "<th class=\"hide-sm\" style=\"width:155px\">修改时间</th>"
+            "<th style=\"width:150px;text-align:right\">操作</th>"
+            "</tr></thead><tbody>");
+
+        bool need_del_pass = (cfg->delete_password[0] != '\0');
+        for (size_t i = 0; i < results->count; i++) {
+            const search_result_t *r = &results->items[i];
+            char sz_str[64], tm_str[64];
+            if (r->is_dir) snprintf(sz_str, sizeof(sz_str), "-");
+            else format_human_size(r->size, sz_str, sizeof(sz_str));
+            format_mtime(r->mtime, tm_str, sizeof(tm_str));
+
+            /* Parent dir for display. */
+            char parent[CFFS_MAX_PATH];
+            snprintf(parent, sizeof(parent), "%s", r->vpath);
+            char *ls = strrchr(parent, '/');
+            if (ls && ls != parent) *ls = '\0';
+            else snprintf(parent, sizeof(parent), "/");
+
+            sb_append_str(out, "<tr class=\"frow\"><td>");
+            if (r->is_dir) {
+                sb_append_str(out, "<a class=\"fname\" href=\"");
+                sb_append_url_encoded_path(out, r->vpath);
+                sb_append_str(out, "\">&#128193; ");
+            } else if (cfg->allow_download) {
+                sb_append_str(out, "<a class=\"fname\" href=\"");
+                sb_append_url_encoded_path(out, r->vpath);
+                sb_append_str(out, "?dl=1\">&#128196; ");
+            } else {
+                sb_append_str(out, "<span class=\"fname\">&#128196; ");
+            }
+            sb_append_html_escaped(out, r->name);
+            sb_append_str(out, r->is_dir || cfg->allow_download ? "</a>" : "</span>");
+            sb_append_str(out, "</td><td class=\"meta hide-sm\">");
+            sb_append_html_escaped(out, parent);
+            sb_appendf(out, "</td><td class=\"meta\">%s</td><td class=\"meta hide-sm\">%s</td>"
+                            "<td><div class=\"actions\">", sz_str, tm_str);
+            if (r->is_dir) {
+                sb_append_str(out, "<a class=\"btn\" href=\"");
+                sb_append_url_encoded_path(out, r->vpath);
+                sb_append_str(out, "\">进入</a>");
+                if (cfg->allow_download) {
+                    sb_append_str(out, "<a class=\"btn\" href=\"");
+                    sb_append_url_encoded_path(out, r->vpath);
+                    sb_append_str(out, "?download=zip\">打包</a>");
+                }
+            } else if (cfg->allow_download) {
+                sb_append_str(out, "<a class=\"btn\" href=\"");
+                sb_append_url_encoded_path(out, r->vpath);
+                sb_append_str(out, "?dl=1\">下载</a>");
+            }
+            bool can_del = (r->is_dir && (cfg->allow_mkdir || need_del_pass)) ||
+                           (!r->is_dir && (cfg->allow_delete || need_del_pass));
+            if (can_del) {
+                sb_append_str(out, "<button class=\"btn btn-danger\" data-target=\"");
+                sb_append_html_escaped(out, r->vpath);
+                sb_append_str(out, "\" data-label=\"");
+                sb_append_html_escaped(out, r->name);
+                sb_append_str(out, "\" onclick=\"deleteItem(this)\">删除</button>");
+            }
+            sb_append_str(out, "</div></td></tr>");
+        }
+        sb_append_str(out, "</tbody></table></div>");
+    }
+
+    sb_append_str(out, "<script>\nconst REQUIRE_DEL_PASS = ");
+    sb_append_str(out, (cfg->delete_password[0] != '\0') ? "true" : "false");
+    sb_append_str(out,
+        ";\n"
+        "function goSearch(){\n"
+        "  const q = document.getElementById('qSearch').value.trim();\n"
+        "  if(!q){alert('请输入搜索关键词');return;}\n"
+        "  const scope = document.getElementById('scopeSel').value;\n"
+        "  location.href='/search?q='+encodeURIComponent(q)+'&path='+encodeURIComponent(scope);\n"
+        "}\n"
+        "async function deleteItem(btn){\n"
+        "  const target = btn.getAttribute('data-target');\n"
+        "  const label = btn.getAttribute('data-label');\n"
+        "  if(!confirm('确定要永久删除「'+label+'」吗？')) return;\n"
+        "  let headers = {};\n"
+        "  if(REQUIRE_DEL_PASS){\n"
+        "    const delpass = prompt('请输入删除密码:');\n"
+        "    if(delpass === null) return;\n"
+        "    headers = {'X-CFFS-Delete-Password': delpass};\n"
+        "  }\n"
+        "  const r = await fetch('/api/delete?path='+encodeURIComponent(target), {method:'POST', headers: headers});\n"
+        "  const j = await r.json();\n"
+        "  if(!j.ok){ alert(j.error||'删除失败（文件夹需为空才能删除）'); return; }\n"
+        "  location.reload();\n"
+        "}\n"
         "</script></div></body></html>");
 
     return 0;

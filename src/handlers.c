@@ -2,6 +2,7 @@
 #include "auth.h"
 #include "path_guard.h"
 #include "render.h"
+#include "search.h"
 #include "util.h"
 #include "zip_archive.h"
 
@@ -294,7 +295,23 @@ static void handle_api_delete(server_config_t *cfg, sock_t client, const http_re
         send_json_err(client, 404, "目标不存在");
         return;
     }
-    if (info.is_dir ? !cfg->allow_mkdir : !cfg->allow_delete) {
+
+    /* Delete password: when configured, deletion is enabled but every call
+     * must supply the correct password (header preferred, query fallback). */
+    bool need_del_pass = (cfg->delete_password[0] != '\0');
+    if (need_del_pass) {
+        char provided[256] = {0};
+        if (req->delete_pass_header[0] != '\0') {
+            snprintf(provided, sizeof(provided), "%s", req->delete_pass_header);
+        } else {
+            query_get_param(req->query, "delpass", provided, sizeof(provided));
+        }
+        if (!auth_check_delete_password(cfg, provided)) {
+            send_json_err(client, 403, "删除密码错误或未提供，拒绝删除");
+            return;
+        }
+        /* Password correct: deletion allowed regardless of allow_* switches. */
+    } else if (info.is_dir ? !cfg->allow_mkdir : !cfg->allow_delete) {
         send_json_err(client, 403, info.is_dir
             ? "当前配置已禁用移除目录功能（由 allow_mkdir 控制）"
             : "当前配置已禁用删除文件功能（由 allow_delete 控制）");
@@ -306,6 +323,90 @@ static void handle_api_delete(server_config_t *cfg, sock_t client, const http_re
         return;
     }
     send_json_ok(client);
+}
+
+static void handle_api_search(server_config_t *cfg, sock_t client, const http_request_t *req) {
+    char keyword[CFFS_SEARCH_MAX_QUERY + 16] = {0};
+    char base[CFFS_MAX_PATH] = {0};
+    if (query_get_param(req->query, "q", keyword, sizeof(keyword)) != 0 ||
+        keyword[0] == '\0') {
+        send_json_err(client, 400, "缺少搜索关键词 q");
+        return;
+    }
+    if (query_get_param(req->query, "path", base, sizeof(base)) != 0) {
+        snprintf(base, sizeof(base), "/");
+    }
+
+    search_results_t results;
+    char err[256] = {0};
+    int rc = file_search(cfg, base, keyword, &results, err, sizeof(err));
+    if (rc == -2) {
+        send_json_err(client, 403, err[0] ? err : "检测到非法路径越界访问，已拦截");
+        return;
+    }
+    if (rc != 0) {
+        send_json_err(client, 400, err[0] ? err : "搜索失败");
+        return;
+    }
+
+    strbuf_t sb;
+    sb_init(&sb, 8192);
+    sb_append_str(&sb, "{\"ok\":true,\"truncated\":");
+    sb_append_str(&sb, results.truncated ? "true" : "false");
+    sb_appendf(&sb, ",\"count\":%u,\"visited\":%u,\"results\":[",
+               (unsigned)results.count, (unsigned)results.visited);
+    for (size_t i = 0; i < results.count; i++) {
+        const search_result_t *r = &results.items[i];
+        char sz_str[64], tm_str[64];
+        if (r->is_dir) snprintf(sz_str, sizeof(sz_str), "-");
+        else format_human_size(r->size, sz_str, sizeof(sz_str));
+        format_mtime(r->mtime, tm_str, sizeof(tm_str));
+        if (i > 0) sb_append_str(&sb, ",");
+        sb_append_str(&sb, "{\"path\":\"");
+        sb_append_json_escaped(&sb, r->vpath);
+        sb_append_str(&sb, "\",\"name\":\"");
+        sb_append_json_escaped(&sb, r->name);
+        sb_appendf(&sb, "\",\"is_dir\":%s,\"size_str\":\"",
+                   r->is_dir ? "true" : "false");
+        sb_append_json_escaped(&sb, sz_str);
+        sb_append_str(&sb, "\",\"mtime_str\":\"");
+        sb_append_json_escaped(&sb, tm_str);
+        sb_append_str(&sb, "\"}");
+    }
+    sb_append_str(&sb, "]}");
+    http_send_json(client, 200, sb.data);
+    sb_free(&sb);
+    search_results_free(&results);
+}
+
+static void handle_search_page(server_config_t *cfg, sock_t client, const http_request_t *req,
+                               bool is_head) {
+    char keyword[CFFS_SEARCH_MAX_QUERY + 16] = {0};
+    char base[CFFS_MAX_PATH] = {0};
+    query_get_param(req->query, "q", keyword, sizeof(keyword));
+    if (query_get_param(req->query, "path", base, sizeof(base)) != 0) {
+        snprintf(base, sizeof(base), "/");
+    }
+    strbuf_t html;
+    if (keyword[0] == '\0') {
+        render_search_html(cfg, base, keyword, NULL, NULL, &html);
+    } else {
+        search_results_t results;
+        char err[256] = {0};
+        int rc = file_search(cfg, base, keyword, &results, err, sizeof(err));
+        if (rc == -2) {
+            http_send_error(client, 403, "Forbidden", err[0] ? err : "检测到非法路径越界访问，已拦截");
+            return;
+        }
+        if (rc != 0) {
+            render_search_html(cfg, base, keyword, NULL, err[0] ? err : "搜索失败", &html);
+        } else {
+            render_search_html(cfg, base, keyword, &results, NULL, &html);
+            search_results_free(&results);
+        }
+    }
+    http_send_html(client, 200, html.data, is_head ? 0 : html.len);
+    sb_free(&html);
 }
 
 static void handle_api_power(server_config_t *cfg, sock_t client, const http_request_t *req) {
@@ -376,11 +477,24 @@ static void handle_api_mounts(server_config_t *cfg, sock_t client, const http_re
     }
 }
 
-void handle_http_request(server_config_t *cfg, sock_t client, http_request_t *req) {
+void handle_http_request(server_config_t *cfg, sock_t client, http_request_t *req,
+                         const char *peer_ip) {
+    char client_ip[128] = {0};
+    auth_get_client_ip(req, peer_ip, client_ip, sizeof(client_ip));
+
+    long retry_after = 0;
+    if (auth_is_blocked(client_ip, &retry_after)) {
+        auth_send_blocked(client, retry_after);
+        return;
+    }
+
     if (!auth_check_request(cfg, req)) {
+        bool had_credentials = (req->auth_header[0] != '\0' && cfg->password[0] != '\0');
+        auth_record_result(client_ip, false, had_credentials);
         auth_send_challenge(client);
         return;
     }
+    auth_record_result(client_ip, true, true);
 
     /* API Routes */
     if (strcmp(req->method, "POST") == 0) {
@@ -416,6 +530,21 @@ void handle_http_request(server_config_t *cfg, sock_t client, http_request_t *re
 
     if (strcmp(req->path, "/favicon.ico") == 0) {
         http_send_response(client, 204, "No Content", "image/x-icon", NULL, NULL, 0);
+        return;
+    }
+
+    /* File search (scope strictly limited to mounted directories). */
+    if (strcmp(req->path, "/api/search") == 0) {
+        if (is_head) {
+            http_send_response(client, 200, "OK", "application/json; charset=utf-8",
+                               "Cache-Control: no-store\r\n", NULL, 0);
+            return;
+        }
+        handle_api_search(cfg, client, req);
+        return;
+    }
+    if (strcmp(req->path, "/search") == 0) {
+        handle_search_page(cfg, client, req, is_head);
         return;
     }
 
