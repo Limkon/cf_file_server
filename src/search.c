@@ -77,6 +77,7 @@ static void search_walk(search_ctx_t *ctx, const char *real_dir,
 
     fs_dirent_t ent;
     while (!ctx->stop && fs_readdir_utf8(dp, &ent) > 0) {
+        if (strcmp(ent.name, ".cffs_trash") == 0) continue; /* recycle bin */
         ctx->out->visited++;
         if (ctx->out->visited >= CFFS_SEARCH_MAX_VISITED) {
             ctx->out->truncated = true;

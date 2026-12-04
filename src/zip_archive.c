@@ -187,6 +187,7 @@ static int archive_item(zip_ctx_t *ctx, const char *root, const char *real_path,
         }
         fs_dirent_t child;
         while (fs_readdir_utf8(dir, &child) > 0) {
+            if (strcmp(child.name, ".cffs_trash") == 0) continue; /* recycle bin */
             char child_real[CFFS_MAX_PATH];
             char child_zip[CFFS_MAX_PATH];
             int rn = snprintf(child_real, sizeof(child_real), "%s%s%s", real_path,

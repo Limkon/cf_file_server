@@ -84,6 +84,8 @@ int fs_fseek64(FILE *fp, uint64_t offset, int origin);
 int64_t fs_ftell64(FILE *fp);
 int fs_mkdir_utf8(const char *utf8_path);
 int fs_remove_utf8(const char *utf8_path);
+/* Rename/move within the same volume (fails if destination exists on Windows). */
+int fs_rename_utf8(const char *old_utf8, const char *new_utf8);
 
 /* Directory Enumeration */
 fs_dir_t *fs_opendir_utf8(const char *utf8_path);

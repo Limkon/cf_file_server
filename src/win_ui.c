@@ -54,6 +54,8 @@
 #define ID_POWERPASS 324
 #define ID_AUDIT 325
 #define ID_ACCOUNTS 326
+#define ID_TRASH 327
+#define ID_TRASH_DAYS 328
 /* 账号管理独立窗口控件（仅在该窗口内使用） */
 #define ID_ACCT_LIST 401
 #define ID_ACCT_NAME 402
@@ -321,6 +323,13 @@ static void save_settings(void) {
     g_cfg.allow_delete = IsDlgButtonChecked(g_hwnd, ID_DELETE) == BST_CHECKED;
     g_cfg.allow_power_control = IsDlgButtonChecked(g_hwnd, ID_POWER) == BST_CHECKED;
     g_cfg.enable_audit_log = IsDlgButtonChecked(g_hwnd, ID_AUDIT) == BST_CHECKED;
+    g_cfg.enable_trash = IsDlgButtonChecked(g_hwnd, ID_TRASH) == BST_CHECKED;
+    {
+        char days_text[32];
+        get_text(ID_TRASH_DAYS, days_text, sizeof(days_text));
+        int days = atoi(days_text);
+        g_cfg.trash_retention_days = days < 0 ? 0 : (days > 36500 ? 36500 : days);
+    }
     g_cfg.start_with_windows = IsDlgButtonChecked(g_hwnd, ID_STARTUP) == BST_CHECKED;
     g_cfg.hide_on_startup = IsDlgButtonChecked(g_hwnd, ID_HIDE_ON_STARTUP) == BST_CHECKED;
     g_cfg.show_tray_icon = IsDlgButtonChecked(g_hwnd, ID_TRAY) == BST_CHECKED;
@@ -657,6 +666,10 @@ static void create_controls(void) {
     label(L"远程控制:", 20, 282, 80);
     control(L"BUTTON", L"允许关机 / 重启", BS_AUTOCHECKBOX, 105, 278, 145, 24, ID_POWER);
     control(L"BUTTON", L"记录操作日志", BS_AUTOCHECKBOX, 260, 278, 130, 24, ID_AUDIT);
+    control(L"BUTTON", L"启用回收站", BS_AUTOCHECKBOX, 105, 306, 130, 24, ID_TRASH);
+    label(L"保留天数:", 240, 310, 70);
+    control(L"EDIT", L"", WS_BORDER | ES_NUMBER | WS_TABSTOP, 310, 306, 55, 24, ID_TRASH_DAYS);
+    control(L"STATIC", L"(0=永久)", SS_LEFT, 368, 310, 60, 22, -1);
     label(L"系统服务:", 20, 318, 80);
     control(L"STATIC", L"未安装", SS_CENTERIMAGE, 105, 314, 145, 24, ID_SERVICE_STATUS);
     control(L"BUTTON", L"安装", 0, 260, 312, 75, 26, ID_SERVICE_INSTALL);
@@ -690,6 +703,8 @@ static void create_controls(void) {
     CheckDlgButton(g_hwnd, ID_DELETE, g_cfg.allow_delete ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_hwnd, ID_POWER, g_cfg.allow_power_control ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_hwnd, ID_AUDIT, g_cfg.enable_audit_log ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_hwnd, ID_TRASH, g_cfg.enable_trash ? BST_CHECKED : BST_UNCHECKED);
+    { char days[16]; snprintf(days, sizeof(days), "%d", g_cfg.trash_retention_days); set_text(ID_TRASH_DAYS, days); }
     CheckDlgButton(g_hwnd, ID_STARTUP, g_cfg.start_with_windows ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_hwnd, ID_HIDE_ON_STARTUP, g_cfg.hide_on_startup ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_hwnd, ID_TRAY, g_cfg.show_tray_icon ? BST_CHECKED : BST_UNCHECKED);

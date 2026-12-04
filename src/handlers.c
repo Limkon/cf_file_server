@@ -4,6 +4,7 @@
 #include "path_guard.h"
 #include "render.h"
 #include "search.h"
+#include "trash.h"
 #include "util.h"
 #include "zip_archive.h"
 
@@ -356,12 +357,128 @@ static void handle_api_delete(server_config_t *cfg, sock_t client, const http_re
         return;
     }
 
+    if (cfg->enable_trash) {
+        /* Recycle bin: move into the mount's .cffs_trash instead of removing. */
+        if (trash_move(cfg, &res, req->auth_user) != 0) {
+            send_json_err(client, 500, "移入回收站失败（请检查磁盘权限或空间）");
+            return;
+        }
+        audit_log(cfg, req->client_ip, req->auth_user, "DELETE", vpath, "TRASHED");
+        send_json_ok(client);
+        return;
+    }
     if (fs_remove_utf8(res.real_path) != 0) {
         send_json_err(client, 500, "删除失败（若为文件夹，需先清空内部文件）");
         return;
     }
     audit_log(cfg, req->client_ip, req->auth_user, "DELETE", vpath, "OK");
     send_json_ok(client);
+}
+
+/* POST /api/trash?action=list|restore|purge|purge_all&mount=<name>[&name=<entry>]
+ * Restore/purge require the same account bits as deleting that kind of item. */
+static void handle_api_trash(server_config_t *cfg, sock_t client, const http_request_t *req) {
+    if (!cfg->enable_trash) {
+        send_json_err(client, 403, "回收站功能未启用");
+        return;
+    }
+    if (!(req->acct_perms & (ACCT_P_DELETE | ACCT_P_MKDIR))) {
+        send_json_err(client, 403, "当前账号没有管理回收站的权限");
+        return;
+    }
+    char action[32] = {0}, mount[128] = {0}, name[CFFS_MAX_NAME] = {0};
+    if (query_get_param(req->query, "action", action, sizeof(action)) != 0 ||
+        query_get_param(req->query, "mount", mount, sizeof(mount)) != 0) {
+        send_json_err(client, 400, "参数不完整");
+        return;
+    }
+
+    if (strcmp(action, "list") == 0) {
+        trash_entry_t *arr = NULL;
+        int count = 0;
+        if (trash_list_mount(cfg, mount, &arr, &count) != 0) {
+            send_json_err(client, 404, "挂载不存在");
+            return;
+        }
+        strbuf_t sb;
+        sb_init(&sb, 4096);
+        sb_append_str(&sb, "{\"ok\":true,\"items\":[");
+        for (int i = 0; i < count; i++) {
+            if (i > 0) sb_append_str(&sb, ",");
+            sb_append_str(&sb, "{\"name\":\"");
+            sb_append_json_escaped(&sb, arr[i].trash_name);
+            sb_append_str(&sb, "\",\"orig\":\"");
+            sb_append_json_escaped(&sb, arr[i].orig_vpath);
+            sb_append_str(&sb, "\",\"user\":\"");
+            sb_append_json_escaped(&sb, arr[i].user);
+            sb_appendf(&sb, "\",\"time\":%lld,\"is_dir\":%s,\"size\":%" PRIu64 "}",
+                       (long long)arr[i].deleted_at, arr[i].is_dir ? "true" : "false",
+                       arr[i].size);
+        }
+        sb_append_str(&sb, "]}");
+        http_send_json(client, 200, sb.data ? sb.data : "{}");
+        sb_free(&sb);
+        free(arr);
+        return;
+    }
+
+    if (strcmp(action, "purge_all") == 0) {
+        if (!(req->acct_perms & ACCT_P_DELETE) || !(req->acct_perms & ACCT_P_MKDIR)) {
+            send_json_err(client, 403, "当前账号没有删除权限");
+            return;
+        }
+        if (trash_purge_all(cfg, mount) != 0) {
+            send_json_err(client, 500, "清空失败（请检查磁盘权限）");
+            return;
+        }
+        audit_log(cfg, req->client_ip, req->auth_user, "PURGE_ALL", mount, "OK");
+        send_json_ok(client);
+        return;
+    }
+
+    if (query_get_param(req->query, "name", name, sizeof(name)) != 0) {
+        send_json_err(client, 400, "缺少 name 参数");
+        return;
+    }
+
+    if (strcmp(action, "restore") == 0 || strcmp(action, "purge") == 0) {
+        /* The entry kind decides which account bit is required. */
+        trash_entry_t *arr = NULL;
+        int count = 0;
+        if (trash_list_mount(cfg, mount, &arr, &count) != 0) {
+            send_json_err(client, 404, "挂载不存在");
+            return;
+        }
+        bool is_dir = false, found = false;
+        for (int i = 0; i < count; i++) {
+            if (strcmp(arr[i].trash_name, name) == 0) { is_dir = arr[i].is_dir; found = true; break; }
+        }
+        free(arr);
+        if (!found) {
+            send_json_err(client, 404, "回收站中没有该条目");
+            return;
+        }
+        if (is_dir ? !(req->acct_perms & ACCT_P_MKDIR) : !(req->acct_perms & ACCT_P_DELETE)) {
+            send_json_err(client, 403, "当前账号没有删除权限");
+            return;
+        }
+        int rc = (strcmp(action, "restore") == 0)
+            ? trash_restore(cfg, mount, name)
+            : trash_purge(cfg, mount, name);
+        if (rc != 0) {
+            send_json_err(client, 500, strcmp(action, "restore") == 0
+                ? "还原失败（原目录可能已不存在或磁盘权限不足）"
+                : "彻底删除失败（请检查磁盘权限）");
+            return;
+        }
+        audit_log(cfg, req->client_ip, req->auth_user,
+                  strcmp(action, "restore") == 0 ? "RESTORE" : "PURGE",
+                  name, "OK");
+        send_json_ok(client);
+        return;
+    }
+
+    send_json_err(client, 400, "未知操作");
 }
 
 static void handle_api_search(server_config_t *cfg, sock_t client, const http_request_t *req) {
@@ -779,6 +896,10 @@ void handle_http_request(server_config_t *cfg, sock_t client, http_request_t *re
             handle_api_download_zip(cfg, client, req);
             return;
         }
+        if (strcmp(req->path, "/api/trash") == 0) {
+            handle_api_trash(cfg, client, req);
+            return;
+        }
         send_json_err(client, 404, "未知接口");
         return;
     }
@@ -806,6 +927,21 @@ void handle_http_request(server_config_t *cfg, sock_t client, http_request_t *re
     }
     if (strcmp(req->path, "/search") == 0) {
         handle_search_page(cfg, client, req, is_head);
+        return;
+    }
+    if (strcmp(req->path, "/trash") == 0) {
+        if (!cfg->enable_trash) {
+            http_send_error(client, 403, "Forbidden", "回收站功能未启用");
+            return;
+        }
+        if (!(req->acct_perms & (ACCT_P_DELETE | ACCT_P_MKDIR))) {
+            http_send_error(client, 403, "Forbidden", "当前账号没有管理回收站的权限");
+            return;
+        }
+        strbuf_t html;
+        render_trash_html(cfg, req, &html);
+        http_send_html(client, 200, html.data, is_head ? 0 : html.len);
+        sb_free(&html);
         return;
     }
 

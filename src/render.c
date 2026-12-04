@@ -1,4 +1,5 @@
 #include "render.h"
+#include "trash.h"
 
 #include <ctype.h>
 #include <inttypes.h>
@@ -176,6 +177,9 @@ int render_virtual_root_html(server_config_t *cfg, const http_request_t *req, st
         sb_append_str(out,
             "<button class=\"btn btn-danger\" onclick=\"powerAction('restart')\">重启主机</button>"
             "<button class=\"btn btn-danger\" onclick=\"powerAction('shutdown')\">关闭主机</button>");
+    }
+    if (cfg->enable_trash && (req->acct_perms & (ACCT_P_DELETE | ACCT_P_MKDIR))) {
+        sb_append_str(out, "<a class=\"btn\" href=\"/trash\">&#128465; 回收站</a>");
     }
     sb_append_str(out, "</div></div>");
 
@@ -384,6 +388,9 @@ int render_directory_html(server_config_t *cfg, const http_request_t *req, const
         sb_append_url_encoded_path(out, dir_res->clean_vpath);
         sb_append_str(out, "?download=zip\">&#11015; 下载当前目录</a>");
     }
+    if (cfg->enable_trash && (req->acct_perms & (ACCT_P_DELETE | ACCT_P_MKDIR))) {
+        sb_append_str(out, "<a class=\"btn\" href=\"/trash\">&#128465; 回收站</a>");
+    }
     sb_append_str(out, "</div></div>");
 
     render_breadcrumbs(out, dir_res->clean_vpath);
@@ -423,6 +430,7 @@ int render_directory_html(server_config_t *cfg, const http_request_t *req, const
 
     for (size_t i = 0; i < count; i++) {
         const fs_dirent_t *it = &items[i];
+        if (strcmp(it->name, CFFS_TRASH_DIR_NAME) == 0) continue; /* recycle bin stays hidden */
         char item_vpath[CFFS_MAX_PATH + CFFS_MAX_NAME + 4];
         snprintf(item_vpath, sizeof(item_vpath), "%s/%s", dir_res->clean_vpath, it->name);
 
@@ -810,5 +818,109 @@ int render_search_html(server_config_t *cfg, const http_request_t *req, const ch
     sb_append_str(out, BATCH_JS);
     sb_append_str(out, "</script></div></body></html>");
 
+    return 0;
+}
+
+int render_trash_html(server_config_t *cfg, const http_request_t *req, strbuf_t *out) {
+    (void)req;
+    sb_init(out, 16384);
+    append_html_head(out, "回收站");
+
+    sb_append_str(out, "<div class=\"topbar\"><a class=\"brand\" href=\"/\">&#128187; ");
+    sb_append_html_escaped(out, cfg->title);
+    sb_append_str(out, "</a><div class=\"toolbar\">"
+                       "<span style=\"font-weight:700\">&#128465; 回收站</span>"
+                       "<a class=\"btn\" href=\"/\">返回首页</a>"
+                       "</div></div>");
+
+    sb_append_str(out, "<div class=\"card\" style=\"padding:14px 18px;margin-bottom:14px;color:#64748b;font-size:13px\">"
+                       "删除的文件和文件夹会先移入各挂载目录的回收站，可还原到原位置或彻底删除。"
+                       "回收站条目超过保留天数后会在服务启动时自动清空。</div>");
+
+    cffs_mutex_lock(&cfg->lock);
+    int mount_count = cfg->mount_count;
+    char mount_names[CFFS_MAX_MOUNTS][128];
+    for (int i = 0; i < mount_count; i++) {
+        snprintf(mount_names[i], sizeof(mount_names[i]), "%s", cfg->mounts[i].name);
+    }
+    cffs_mutex_unlock(&cfg->lock);
+
+    bool any = false;
+    for (int mi = 0; mi < mount_count; mi++) {
+        trash_entry_t *arr = NULL;
+        int count = 0;
+        if (trash_list_mount(cfg, mount_names[mi], &arr, &count) != 0 || count == 0) {
+            free(arr);
+            continue;
+        }
+        any = true;
+        sb_append_str(out, "<div class=\"card\" style=\"padding:16px;margin-bottom:14px\">");
+        sb_append_str(out, "<div style=\"display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px\">"
+                           "<div style=\"font-weight:700\">&#128190; ");
+        sb_append_html_escaped(out, mount_names[mi]);
+        sb_appendf(out, " <span style=\"color:#64748b;font-weight:400\">（%d 项）</span></div>", count);
+        sb_append_str(out, "<button class=\"btn btn-danger\" data-mount=\"");
+        sb_append_html_escaped(out, mount_names[mi]);
+        sb_append_str(out, "\" onclick=\"purgeAll(this)\">清空该挂载回收站</button></div>");
+        sb_append_str(out, "<table><thead><tr><th>名称</th><th style=\"width:220px\">原位置</th>"
+                           "<th style=\"width:130px\">删除时间</th><th style=\"width:90px\">大小</th>"
+                           "<th style=\"width:90px\">操作人</th><th style=\"width:170px\">操作</th></tr></thead><tbody>");
+        for (int i = 0; i < count; i++) {
+            char tm_str[64];
+            format_mtime(arr[i].deleted_at, tm_str, sizeof(tm_str));
+            char sz_str[64] = "-";
+            if (!arr[i].is_dir) format_human_size(arr[i].size, sz_str, sizeof(sz_str));
+            sb_append_str(out, "<tr><td>");
+            sb_append_html_escaped(out, arr[i].trash_name);
+            sb_append_str(out, "</td><td class=\"meta\">");
+            sb_append_html_escaped(out, arr[i].orig_vpath[0] ? arr[i].orig_vpath : "（未知）");
+            sb_append_str(out, "</td><td class=\"meta\">");
+            sb_append_html_escaped(out, tm_str);
+            sb_append_str(out, "</td><td class=\"meta\">");
+            sb_append_html_escaped(out, sz_str);
+            sb_append_str(out, "</td><td class=\"meta\">");
+            sb_append_html_escaped(out, arr[i].user[0] ? arr[i].user : "-");
+            sb_append_str(out, "</td><td><div class=\"actions\">"
+                               "<button class=\"btn\" data-mount=\"");
+            sb_append_html_escaped(out, mount_names[mi]);
+            sb_append_str(out, "\" data-name=\"");
+            sb_append_html_escaped(out, arr[i].trash_name);
+            sb_append_str(out, "\" onclick=\"trashAction('restore',this)\">还原</button>"
+                               "<button class=\"btn btn-danger\" data-mount=\"");
+            sb_append_html_escaped(out, mount_names[mi]);
+            sb_append_str(out, "\" data-name=\"");
+            sb_append_html_escaped(out, arr[i].trash_name);
+            sb_append_str(out, "\" onclick=\"trashAction('purge',this)\">彻底删除</button>"
+                               "</div></td></tr>");
+        }
+        sb_append_str(out, "</tbody></table></div>");
+        free(arr);
+    }
+
+    if (!any) {
+        sb_append_str(out, "<div class=\"card\" style=\"padding:32px;text-align:center;color:#64748b\">"
+                           "回收站是空的，删除的文件会先出现在这里。</div>");
+    }
+
+    sb_append_str(out,
+        "<script>"
+        "async function trashAction(action,btn){"
+        "var mount=btn.getAttribute('data-mount'),name=btn.getAttribute('data-name');"
+        "var msg=action==='restore'?'确定要还原「'+name+'」吗？':'确定要彻底删除「'+name+'」吗？此操作不可恢复！';"
+        "if(!confirm(msg))return;"
+        "var r=await fetch('/api/trash?action='+action+'&mount='+encodeURIComponent(mount)+'&name='+encodeURIComponent(name),{method:'POST'});"
+        "var j=await r.json();"
+        "if(!j.ok){alert(j.error||'操作失败');return;}"
+        "location.reload();"
+        "}"
+        "async function purgeAll(btn){"
+        "var mount=btn.getAttribute('data-mount');"
+        "if(!confirm('确定要清空「'+mount+'」的整个回收站吗？此操作不可恢复！'))return;"
+        "var r=await fetch('/api/trash?action=purge_all&mount='+encodeURIComponent(mount),{method:'POST'});"
+        "var j=await r.json();"
+        "if(!j.ok){alert(j.error||'清空失败');return;}"
+        "location.reload();"
+        "}"
+        "</script></div></body></html>");
     return 0;
 }

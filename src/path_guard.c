@@ -41,6 +41,10 @@ static bool has_unsafe_subpath(const char *sub) {
             (seg_len == 2 && p[0] == '.' && p[1] == '.')) {
             return true;
         }
+        /* The recycle bin is managed only through the trash API/page. */
+        if (seg_len == 11 && strncmp(p, ".cffs_trash", 11) == 0) {
+            return true;
+        }
         p = end;
     }
     return false;
