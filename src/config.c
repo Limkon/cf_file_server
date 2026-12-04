@@ -24,6 +24,10 @@ void config_init_defaults(server_config_t *cfg) {
     cfg->enable_audit_log = true;
     cfg->enable_trash = true;
     cfg->trash_retention_days = 30;
+    cfg->enable_https = false;
+    cfg->https_port = 8443;
+    cfg->https_cert[0] = '\0';
+    cfg->https_key[0] = '\0';
     cfg->start_with_windows = true;
     cfg->hide_on_startup = true;
     cfg->show_tray_icon = true;
@@ -245,7 +249,12 @@ int config_save(server_config_t *cfg) {
         "# 回收站：删除先移入各挂载根目录的 .cffs_trash，可在网页回收站页还原/彻底删除\n"
         "enable_trash = %d\n"
         "# 回收站保留天数：启动时自动清空超过该天数的条目，0 = 永久保留\n"
-        "trash_retention_days = %d\n\n"
+        "trash_retention_days = %d\n"
+        "# 局域网 HTTPS：需要编译时链接 OpenSSL，并准备 PEM 证书与私钥\n"
+        "enable_https = %d\n"
+        "https_port = %d\n"
+        "https_cert = %s\n"
+        "https_key = %s\n\n"
         "[app]\n"
         "# Windows UI: 开机启动与显示/隐藏窗口的全局快捷键\n"
         "start_with_windows = %d\n"
@@ -273,6 +282,10 @@ int config_save(server_config_t *cfg) {
         cfg->enable_audit_log ? 1 : 0,
         cfg->enable_trash ? 1 : 0,
         cfg->trash_retention_days,
+        cfg->enable_https ? 1 : 0,
+        cfg->https_port,
+        cfg->https_cert,
+        cfg->https_key,
         cfg->start_with_windows ? 1 : 0,
         cfg->hide_on_startup ? 1 : 0,
         cfg->show_tray_icon ? 1 : 0,
@@ -394,6 +407,15 @@ int config_load_or_create(server_config_t *cfg, const char *path) {
                 cfg->enable_audit_log = parse_bool(val);
             } else if (strcmp(key, "enable_trash") == 0) {
                 cfg->enable_trash = parse_bool(val);
+            } else if (strcmp(key, "enable_https") == 0) {
+                cfg->enable_https = parse_bool(val);
+            } else if (strcmp(key, "https_port") == 0) {
+                int p = atoi(val);
+                if (p > 0 && p <= 65535) cfg->https_port = p;
+            } else if (strcmp(key, "https_cert") == 0) {
+                snprintf(cfg->https_cert, sizeof(cfg->https_cert), "%s", val);
+            } else if (strcmp(key, "https_key") == 0) {
+                snprintf(cfg->https_key, sizeof(cfg->https_key), "%s", val);
             } else if (strcmp(key, "trash_retention_days") == 0) {
                 int days = atoi(val);
                 if (days >= 0 && days <= 36500) cfg->trash_retention_days = days;

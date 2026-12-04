@@ -34,6 +34,7 @@ typedef CRITICAL_SECTION cffs_mutex_t;
 #else
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <pthread.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -68,6 +69,8 @@ int platform_init(void);
 void platform_cleanup(void);
 void sock_close(sock_t s);
 int sock_set_timeouts(sock_t s, int timeout_ms);
+/* Cryptographically strong random bytes (CSPRNG). Returns 0 on success. */
+int platform_random_bytes(unsigned char *buf, size_t len);
 
 /* Threading & Mutex */
 void cffs_mutex_init(cffs_mutex_t *m);

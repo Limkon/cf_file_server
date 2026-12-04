@@ -76,7 +76,20 @@ static const char *MOBILE_CSS =
     ".modal-box{padding:12px;max-height:94dvh}.modal-body{min-height:140px}"
     "}"
     "@media(max-width:420px){.toolbar{grid-template-columns:1fr}.toolbar input[type=text]{grid-column:1}.actions{gap:4px}"
-    ".actions .btn{padding:6px 8px}.drive-card>div:last-child{flex-wrap:wrap;gap:8px}.modal-head{gap:8px}}";
+    ".actions .btn{padding:6px 8px}.drive-card>div:last-child{flex-wrap:wrap;gap:8px}.modal-head{gap:8px}}"
+    /* Touch ergonomics: bigger tap targets, safe-area padding for notched phones. */
+    "@media(max-width:768px){"
+    ".actions .btn,.actions a.btn{min-height:40px;display:inline-flex;align-items:center}"
+    ".selbar{padding-bottom:calc(12px + env(safe-area-inset-bottom))}"
+    ".crumbs{padding-bottom:calc(9px + env(safe-area-inset-bottom))}"
+    ".wrap{padding-bottom:calc(28px + env(safe-area-inset-bottom))}"
+    "input[type=text],input[type=password],select{min-height:40px;font-size:16px}"
+    "}"
+    /* Landscape phones: keep the data table usable instead of one card per row. */
+    "@media(max-width:900px) and (orientation:landscape){"
+    "tbody{grid-template-columns:1fr 1fr;display:grid}"
+    ".wrap{max-width:none}"
+    "}";
 
 /* Shared multi-select batch JS (used by both directory and search pages).
  * Kept as one constant so the page scripts stay below the 4095-char
@@ -137,6 +150,51 @@ static const char *BATCH_JS =
     "  location.reload();\n"
     "}\n";
 
+/* Creates a share link for a row (files and folders alike). */
+static const char *SHARE_JS =
+    "async function shareItem(btn){\n"
+    "  var target=btn.getAttribute('data-target');\n"
+    "  var hours=prompt('链接有效小时数（留空或 0 = 永久）：','24');\n"
+    "  if(hours===null)return;\n"
+    "  if(hours==='')hours='0';\n"
+    "  var max=prompt('最多允许下载次数（留空或 0 = 不限）：','');\n"
+    "  if(max===null)return;\n"
+    "  if(max==='')max='0';\n"
+    "  var qs='action=create&path='+encodeURIComponent(target)+\n"
+    "         '&expire_hours='+encodeURIComponent(hours)+'&max_downloads='+encodeURIComponent(max);\n"
+    "  var r=await fetch('/api/share?'+qs,{method:'POST'});\n"
+    "  var j=await r.json();\n"
+    "  if(!j.ok){alert(j.error||'创建分享失败');return;}\n"
+    "  var url=location.origin+j.url;\n"
+    "  try{await navigator.clipboard.writeText(url);alert('分享链接已创建并复制到剪贴板：\n'+url);}\n"
+    "  catch(e){prompt('分享链接已创建：',url);}\n"
+    "}\n";
+
+/* Rename / move / copy dialogs (shared by the directory page). Kept separate
+ * from BATCH_JS so no literal exceeds the -Wpedantic 4095-char limit. */
+static const char *FILEOP_JS =
+    "async function fileopPost(qs){\n"
+    "  var r=await fetch('/api/fileop?'+qs,{method:'POST'});\n"
+    "  var j=await r.json();\n"
+    "  if(!j.ok){alert(j.error||'操作失败');return false;}\n"
+    "  location.reload();\n"
+    "  return true;\n"
+    "}\n"
+    "async function renameItem(btn){\n"
+    "  var target=btn.getAttribute('data-target'),old=btn.getAttribute('data-name');\n"
+    "  var name=prompt('重命名为：',old);\n"
+    "  if(name===null||name===old||name==='')return;\n"
+    "  await fileopPost('action=rename&path='+encodeURIComponent(target)+'&name='+encodeURIComponent(name));\n"
+    "}\n"
+    "async function moveCopyItem(btn,kind){\n"
+    "  var target=btn.getAttribute('data-target');\n"
+    "  var label=kind==='copy'?'复制到（目标目录虚拟路径）':'移动到（目标目录虚拟路径）';\n"
+    "  var dest=prompt(label+'：\n例如 /D盘/备份 或 /D盘','/');\n"
+    "  if(dest===null||dest==='')return;\n"
+    "  if(dest.charAt(0)!=='/')dest='/'+dest;\n"
+    "  await fileopPost('action='+kind+'&path='+encodeURIComponent(target)+'&dest='+encodeURIComponent(dest));\n"
+    "}\n";
+
 /* Multi-select checkboxes + batch action bar (separate constant so no single
  * concatenated literal exceeds the 4095-char -Wpedantic limit). */
 static const char *SELECT_CSS =
@@ -180,6 +238,9 @@ int render_virtual_root_html(server_config_t *cfg, const http_request_t *req, st
     }
     if (cfg->enable_trash && (req->acct_perms & (ACCT_P_DELETE | ACCT_P_MKDIR))) {
         sb_append_str(out, "<a class=\"btn\" href=\"/trash\">&#128465; 回收站</a>");
+    }
+    if (req->acct_perms & (ACCT_P_DOWNLOAD | ACCT_P_MKDIR)) {
+        sb_append_str(out, "<a class=\"btn\" href=\"/shares\">&#128279; 分享链接</a>");
     }
     sb_append_str(out, "</div></div>");
 
@@ -376,7 +437,9 @@ int render_directory_html(server_config_t *cfg, const http_request_t *req, const
     if (req->acct_perms & ACCT_P_UPLOAD) {
         sb_append_str(out,
             "<input type=\"file\" id=\"filePicker\" multiple style=\"display:none\" onchange=\"uploadSelected(this.files)\">"
-            "<button class=\"btn btn-primary\" onclick=\"document.getElementById('filePicker').click()\">&#11014; 上传文件</button>");
+            "<input type=\"file\" id=\"folderPicker\" webkitdirectory directory multiple style=\"display:none\">"
+            "<button class=\"btn btn-primary\" onclick=\"document.getElementById('filePicker').click()\">&#11014; 上传文件</button>"
+            "<button class=\"btn\" onclick=\"pickFolder()\">&#128193; 上传文件夹</button>");
     }
     if (req->acct_perms & ACCT_P_POWER) {
         sb_append_str(out,
@@ -391,13 +454,18 @@ int render_directory_html(server_config_t *cfg, const http_request_t *req, const
     if (cfg->enable_trash && (req->acct_perms & (ACCT_P_DELETE | ACCT_P_MKDIR))) {
         sb_append_str(out, "<a class=\"btn\" href=\"/trash\">&#128465; 回收站</a>");
     }
+    if (req->acct_perms & (ACCT_P_DOWNLOAD | ACCT_P_MKDIR)) {
+        sb_append_str(out, "<a class=\"btn\" href=\"/shares\">&#128279; 分享链接</a>");
+    }
     sb_append_str(out, "</div></div>");
 
     render_breadcrumbs(out, dir_res->clean_vpath);
 
     /* Chunked Upload Progress Box */
     sb_append_str(out,
-        "<div id=\"progBox\"><div id=\"progText\" style=\"font-size:13px;font-weight:600;color:#1d4ed8\">准备上传...</div>"
+        "<div id=\"progBox\"><div style=\"display:flex;justify-content:space-between;align-items:center;gap:10px\">"
+        "<div id=\"progText\" style=\"font-size:13px;font-weight:600;color:#1d4ed8\">准备上传...</div>"
+        "<button class=\"btn\" style=\"padding:4px 10px;font-size:12px\" onclick=\"cancelUpload()\">取消</button></div>"
         "<div class=\"bar-bg\"><div class=\"bar-fg\" id=\"progBar\"></div></div></div>");
 
     /* Table */
@@ -494,11 +562,37 @@ int render_directory_html(server_config_t *cfg, const http_request_t *req, const
         bool can_del = (it->is_dir && (req->acct_perms & ACCT_P_MKDIR) && (cfg->allow_mkdir || need_del_pass)) ||
                        (!it->is_dir && (req->acct_perms & ACCT_P_DELETE) && (cfg->allow_delete || need_del_pass));
         if (can_del) {
+            sb_append_str(out, "<button class=\"btn\" data-target=\"");
+            sb_append_html_escaped(out, item_vpath);
+            sb_append_str(out, "\" data-name=\"");
+            sb_append_html_escaped(out, it->name);
+            sb_append_str(out, "\" onclick=\"renameItem(this)\">重命名</button>");
+            sb_append_str(out, "<button class=\"btn\" data-target=\"");
+            sb_append_html_escaped(out, item_vpath);
+            sb_append_str(out, "\" data-name=\"");
+            sb_append_html_escaped(out, it->name);
+            sb_append_str(out, "\" onclick=\"moveCopyItem(this,'move')\">移动</button>");
             sb_append_str(out, "<button class=\"btn btn-danger\" data-target=\"");
             sb_append_html_escaped(out, item_vpath);
             sb_append_str(out, "\" data-label=\"");
             sb_append_html_escaped(out, it->name);
             sb_append_str(out, "\" onclick=\"deleteItem(this)\">删除</button>");
+        }
+        if ((it->is_dir && (req->acct_perms & ACCT_P_MKDIR)) ||
+            (!it->is_dir && (req->acct_perms & ACCT_P_DOWNLOAD))) {
+            sb_append_str(out, "<button class=\"btn\" data-target=\"");
+            sb_append_html_escaped(out, item_vpath);
+            sb_append_str(out, "\" data-name=\"");
+            sb_append_html_escaped(out, it->name);
+            sb_append_str(out, "\" onclick=\"shareItem(this)\">分享</button>");
+        }
+        if (req->acct_perms & ACCT_P_MKDIR) {
+            /* Copy only needs create rights: the original stays in place. */
+            sb_append_str(out, "<button class=\"btn\" data-target=\"");
+            sb_append_html_escaped(out, item_vpath);
+            sb_append_str(out, "\" data-name=\"");
+            sb_append_html_escaped(out, it->name);
+            sb_append_str(out, "\" onclick=\"moveCopyItem(this,'copy')\">复制</button>");
         }
         sb_append_str(out, "</div></td></tr>");
     }
@@ -597,44 +691,89 @@ int render_directory_html(server_config_t *cfg, const http_request_t *req, const
         "  const body = document.getElementById('pvBody'); body.innerHTML = '';\n"
         "  document.getElementById('pvModal').classList.remove('open');\n"
         "}\n"
-        "async function uploadSelected(files){\n"
-        "  if(!files || !files.length) return;\n"
-        "  const CHUNK = 20 * 1024 * 1024; /* 20MB 分片，轻松绕过 Cloudflare 100MB 单次请求限制 */\n"
-        "  const box = document.getElementById('progBox');\n"
-        "  const txt = document.getElementById('progText');\n"
-        "  const bar = document.getElementById('progBar');\n"
-        "  box.style.display = 'block';\n"
-        "  for(let fi = 0; fi < files.length; fi++){\n"
-        "    const f = files[fi];\n"
-        "    let offset = 0;\n"
-        "    const total = f.size;\n"
-        "    const t0 = Date.now();\n"
-        "    do {\n"
-        "      const end = Math.min(offset + CHUNK, total);\n"
-        "      const blob = f.slice(offset, end);\n"
-        "      const url = '/api/upload?path='+encodeURIComponent(CUR_PATH)+'&name='+encodeURIComponent(f.name)+'&offset='+offset;\n"
-        "      const r = await fetch(url, {method:'POST', body: blob});\n"
-        "      const j = await r.json();\n"
-        "      if(!j.ok){ alert('上传失败: '+(j.error||'未知错误')); return; }\n"
-        "      offset = end;\n"
-        "      const pct = total > 0 ? Math.round((offset / total) * 100) : 100;\n"
-        "      const sec = Math.max((Date.now() - t0) / 1000, 0.1);\n"
-        "      const spd = (offset / 1048576 / sec).toFixed(2);\n"
-        "      bar.style.width = pct + '%';\n"
-        "      txt.textContent = '['+(fi+1)+'/'+files.length+'] 正在上传 '+f.name+' ('+pct+'% · '+spd+' MB/s)';\n"
-        "    } while(offset < total);\n"
-        "  }\n"
-        "  txt.textContent = '上传完成，正在刷新...';\n"
-        "  location.reload();\n"
+        "var UP_CANCEL=false;\n"
+        "function upEl(id){return document.getElementById(id);}\n"
+        "function upShow(msg,pct){\n"
+        "  var box=upEl('progBox');if(!box)return;\n"
+        "  box.style.display='block';\n"
+        "  upEl('progText').textContent=msg;\n"
+        "  upEl('progBar').style.width=(pct||0)+'%';\n"
         "}\n"
-        "document.addEventListener('dragover', e => e.preventDefault());\n"
-        "document.addEventListener('drop', e => {\n"
-        "  e.preventDefault();\n"
-        "  if(e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length){\n"
-        "    uploadSelected(e.dataTransfer.files);\n"
+        "function cancelUpload(){UP_CANCEL=true;}\n"
+        "async function upChunk(url,blob,tries){\n"
+        "  for(var a=0;a<tries;a++){\n"
+        "    try{\n"
+        "      var r=await fetch(url,{method:'POST',body:blob});\n"
+        "      var j=await r.json();\n"
+        "      if(j.ok)return true;\n"
+        "      if(r.status>=400&&r.status<500)return false;\n"
+        "    }catch(e){}\n"
+        "    await new Promise(function(res){setTimeout(res,600*(a+1));});\n"
         "  }\n"
-        "});\n");
+        "  return false;\n"
+        "}\n"
+        "async function uploadOne(f,relName,idx,total,baseOff,baseTotal){\n"
+        "  const CHUNK=20*1024*1024;\n"
+        "  var offset=0,totalSize=f.size,t0=Date.now();\n"
+        "  do{\n"
+        "    if(UP_CANCEL)throw new Error('已取消');\n"
+        "    var end=Math.min(offset+CHUNK,totalSize);\n"
+        "    var u='/api/upload?path='+encodeURIComponent(CUR_PATH)+'&name='+encodeURIComponent(relName)+\n"
+        "          '&offset='+offset+'&overwrite=0';\n"
+        "    var ok=await upChunk(u,f.slice(offset,end),3);\n"
+        "    if(!ok)throw new Error('上传失败: '+relName);\n"
+        "    offset=end;\n"
+        "    var done=baseOff+offset;\n"
+        "    var pct=baseTotal>0?Math.min(100,Math.round(done/baseTotal*100)):100;\n"
+        "    var sec=Math.max((Date.now()-t0)/1000,0.1);\n"
+        "    var spd=(offset/1048576/sec).toFixed(2);\n"
+        "    upShow('['+(idx+1)+'/'+total+'] '+relName+' '+pct+'% · '+spd+' MB/s',pct);\n"
+        "  }while(offset<totalSize);\n"
+        "  return totalSize;\n"
+        "}\n"
+        "async function uploadSelected(files){\n"
+        "  if(!files||!files.length)return;\n"
+        "  UP_CANCEL=false;\n"
+        "  var list=[],sizes=0;\n"
+        "  for(var i=0;i<files.length;i++){\n"
+        "    var rel=files[i].webkitRelativePath||files[i].name;\n"
+        "    rel=rel.replace(/\\\\/g,'/');\n"
+        "    list.push({f:files[i],rel:rel});\n"
+        "    sizes+=files[i].size;\n"
+        "  }\n"
+        "  var baseOff=0,failed=[];\n"
+        "  for(var k=0;k<list.length;k++){\n"
+        "    try{\n"
+        "      await uploadOne(list[k].f,list[k].rel,k,list.length,baseOff,sizes);\n"
+        "      baseOff+=list[k].f.size;\n"
+        "    }catch(e){\n"
+        "      failed.push(list[k].rel+'：'+e.message);\n"
+        "      if(UP_CANCEL)break;\n"
+        "    }\n"
+        "  }\n"
+        "  if(failed.length){upShow('部分文件上传失败：'+failed.join('；'),100);}\n"
+        "  else{upShow('上传完成，正在刷新...',100);}\n"
+        "  setTimeout(function(){location.reload();},failed.length?1800:400);\n"
+        "}\n"
+        "function pickFolder(){\n"
+        "  var inp=upEl('folderPicker');if(inp)inp.click();\n"
+        "}\n"
+        "function attachUploadEvents(){\n"
+        "  document.addEventListener('dragover',function(e){e.preventDefault();});\n"
+        "  document.addEventListener('drop',function(e){\n"
+        "    e.preventDefault();\n"
+        "    if(e.dataTransfer&&e.dataTransfer.files&&e.dataTransfer.files.length){\n"
+        "      uploadSelected(e.dataTransfer.files);\n"
+        "    }\n"
+        "  });\n"
+        "  var fp=upEl('folderPicker');\n"
+        "  if(fp)fp.addEventListener('change',function(){uploadSelected(fp.files);});\n"
+        "}\n"
+        "document.addEventListener('DOMContentLoaded',attachUploadEvents);\n"
+        "if(document.readyState!=='loading')attachUploadEvents();\n");
     sb_append_str(out, BATCH_JS);
+    sb_append_str(out, FILEOP_JS);
+    sb_append_str(out, SHARE_JS);
     sb_append_str(out, "</script></div></body></html>");
 
     return 0;
@@ -816,6 +955,8 @@ int render_search_html(server_config_t *cfg, const http_request_t *req, const ch
         "  location.reload();\n"
         "}\n");
     sb_append_str(out, BATCH_JS);
+    sb_append_str(out, FILEOP_JS);
+    sb_append_str(out, SHARE_JS);
     sb_append_str(out, "</script></div></body></html>");
 
     return 0;
@@ -919,6 +1060,259 @@ int render_trash_html(server_config_t *cfg, const http_request_t *req, strbuf_t 
         "var r=await fetch('/api/trash?action=purge_all&mount='+encodeURIComponent(mount),{method:'POST'});"
         "var j=await r.json();"
         "if(!j.ok){alert(j.error||'清空失败');return;}"
+        "location.reload();"
+        "}"
+        "</script></div></body></html>");
+    return 0;
+}
+
+/* Public read-only listing for a share link: /s/<token>/... */
+int render_share_html(server_config_t *cfg, const share_entry_t *share,
+                      const char *sub, const char *real_dir, strbuf_t *out) {
+    sb_init(out, 16384);
+    char title[192];
+    snprintf(title, sizeof(title), "分享 · %s", cfg->title);
+    append_html_head(out, title);
+
+    sb_append_str(out, "<div class=\"topbar\"><span class=\"brand\">&#128279; ");
+    sb_append_html_escaped(out, cfg->title);
+    sb_append_str(out, "</span><div class=\"toolbar\">"
+                       "<span class=\"btn\" style=\"cursor:default\">只读分享</span>"
+                       "<a class=\"btn\" href=\"/s/");
+    sb_append_html_escaped(out, share->token);
+    sb_append_str(out, "\">分享根目录</a></div></div>");
+
+    /* Breadcrumbs built from the sub path, each link back to its own level. */
+    sb_append_str(out, "<div class=\"crumbs\">");
+    for (size_t i = 0; i < strlen(sub); i++) (void)i;
+    sb_append_str(out, "<a href=\"/s/");
+    sb_append_html_escaped(out, share->token);
+    sb_append_str(out, "\">&#128193; 根目录</a>");
+    if (sub[0] != '\0') {
+        char walked[CFFS_MAX_PATH] = {0};
+        const char *p = sub;
+        while (*p) {
+            const char *slash = strchr(p, '/');
+            size_t seglen = slash ? (size_t)(slash - p) : strlen(p);
+            if (seglen == 0) { p = slash ? slash + 1 : p + seglen; continue; }
+            if (walked[0] != '\0') {
+                size_t wl = strlen(walked);
+                if (wl + 1 + seglen + 1 < sizeof(walked)) {
+                    walked[wl] = '/';
+                    memcpy(walked + wl + 1, p, seglen);
+                    walked[wl + 1 + seglen] = '\0';
+                }
+            } else {
+                if (seglen + 1 < sizeof(walked)) {
+                    memcpy(walked, p, seglen);
+                    walked[seglen] = '\0';
+                }
+            }
+            sb_append_str(out, " <span class=\"crumb-sep\">/</span> <a href=\"/s/");
+            sb_append_html_escaped(out, share->token);
+            sb_append_str(out, "/");
+            sb_append_url_encoded_path(out, walked);
+            sb_append_str(out, "\">");
+            char seg[256];
+            size_t copy = seglen < sizeof(seg) - 1 ? seglen : sizeof(seg) - 1;
+            memcpy(seg, p, copy);
+            seg[copy] = '\0';
+            sb_append_html_escaped(out, seg);
+            sb_append_str(out, "</a>");
+            p = slash ? slash + 1 : p + seglen;
+        }
+    }
+    sb_append_str(out, "</div>");
+
+    fs_dir_t *dp = fs_opendir_utf8(real_dir);
+    if (!dp) {
+        sb_append_str(out, "<div class=\"card\" style=\"padding:28px;text-align:center;color:#64748b\">"
+                           "无法读取该目录</div></div></body></html>");
+        return 0;
+    }
+
+    sb_append_str(out, "<div class=\"card\" style=\"padding:6px 0\"><table><thead><tr>"
+                       "<th>名称</th><th style=\"width:110px\">大小</th>"
+                       "<th style=\"width:160px\">修改时间</th><th style=\"width:110px\">操作</th>"
+                       "</tr></thead><tbody>");
+
+    /* Collect names first so directories sort ahead of files. */
+    char (*names)[CFFS_MAX_NAME] = (char (*)[CFFS_MAX_NAME])calloc(2048, CFFS_MAX_NAME);
+    bool *dirs = (bool *)calloc(2048, sizeof(bool));
+    uint64_t *sizes = (uint64_t *)calloc(2048, sizeof(uint64_t));
+    int64_t *mts = (int64_t *)calloc(2048, sizeof(int64_t));
+    size_t count = 0;
+    if (names && dirs && sizes && mts) {
+        fs_dirent_t ent;
+        while (count < 2048 && fs_readdir_utf8(dp, &ent) > 0) {
+            if (strcmp(ent.name, ".") == 0 || strcmp(ent.name, "..") == 0) continue;
+            if (strcmp(ent.name, CFFS_TRASH_DIR_NAME) == 0) continue;
+            snprintf(names[count], CFFS_MAX_NAME, "%s", ent.name);
+            dirs[count] = ent.is_dir;
+            sizes[count] = ent.size;
+            mts[count] = ent.mtime;
+            count++;
+        }
+    }
+    fs_closedir_utf8(dp);
+
+    for (size_t i = 0; i < count; i++) {
+        if (!dirs[i]) continue;
+        char link_sub[CFFS_MAX_PATH];
+        if (sub[0] != '\0') snprintf(link_sub, sizeof(link_sub), "%s/%s", sub, names[i]);
+        else snprintf(link_sub, sizeof(link_sub), "%s", names[i]);
+        sb_append_str(out, "<tr class=\"frow\"><td><a class=\"fname\" href=\"/s/");
+        sb_append_html_escaped(out, share->token);
+        sb_append_str(out, "/");
+        sb_append_url_encoded_path(out, link_sub);
+        sb_append_str(out, "\">&#128193; ");
+        sb_append_html_escaped(out, names[i]);
+        sb_append_str(out, "</a></td><td class=\"meta\">-</td><td class=\"meta hide-sm\">");
+        char tm[64];
+        format_mtime(mts[i], tm, sizeof(tm));
+        sb_append_html_escaped(out, tm);
+        sb_append_str(out, "</td><td><div class=\"actions\"><a class=\"btn\" href=\"/s/");
+        sb_append_html_escaped(out, share->token);
+        sb_append_str(out, "/");
+        sb_append_url_encoded_path(out, link_sub);
+        sb_append_str(out, "?download=zip\">打包下载</a></div></td></tr>");
+    }
+    for (size_t i = 0; i < count; i++) {
+        if (dirs[i]) continue;
+        char link_sub[CFFS_MAX_PATH];
+        if (sub[0] != '\0') snprintf(link_sub, sizeof(link_sub), "%s/%s", sub, names[i]);
+        else snprintf(link_sub, sizeof(link_sub), "%s", names[i]);
+        char sz[64];
+        format_human_size(sizes[i], sz, sizeof(sz));
+        sb_append_str(out, "<tr class=\"frow\"><td><a class=\"fname\" href=\"/s/");
+        sb_append_html_escaped(out, share->token);
+        sb_append_str(out, "/");
+        sb_append_url_encoded_path(out, link_sub);
+        sb_append_str(out, "?dl=1\">&#128196; ");
+        sb_append_html_escaped(out, names[i]);
+        sb_append_str(out, "</a></td><td class=\"meta\">");
+        sb_append_html_escaped(out, sz);
+        sb_append_str(out, "</td><td class=\"meta hide-sm\">");
+        char tm[64];
+        format_mtime(mts[i], tm, sizeof(tm));
+        sb_append_html_escaped(out, tm);
+        sb_append_str(out, "</td><td><div class=\"actions\"><a class=\"btn\" href=\"/s/");
+        sb_append_html_escaped(out, share->token);
+        sb_append_str(out, "/");
+        sb_append_url_encoded_path(out, link_sub);
+        sb_append_str(out, "?dl=1\">下载</a></div></td></tr>");
+    }
+    free(names); free(dirs); free(sizes); free(mts);
+
+    if (count == 0) {
+        sb_append_str(out, "<tr><td colspan=\"4\" style=\"text-align:center;color:#94a3b8;padding:28px\">"
+                           "这个分享目录是空的</td></tr>");
+    }
+    sb_append_str(out, "</tbody></table></div>");
+
+    if (share->expire_at > 0) {
+        char tm[64];
+        format_mtime(share->expire_at, tm, sizeof(tm));
+        sb_append_str(out, "<div class=\"card\" style=\"padding:12px 16px;margin-top:12px;color:#64748b;font-size:13px\">"
+                           "该分享链接有效期至 ");
+        sb_append_html_escaped(out, tm);
+        sb_append_str(out, "。</div>");
+    }
+    sb_append_str(out, "</div></body></html>");
+    return 0;
+}
+
+/* Logged-in management page: list, create and revoke share links. */
+int render_shares_page(server_config_t *cfg, const http_request_t *req, strbuf_t *out) {
+    (void)req;
+    sb_init(out, 16384);
+    append_html_head(out, "分享链接");
+
+    sb_append_str(out, "<div class=\"topbar\"><a class=\"brand\" href=\"/\">&#128187; ");
+    sb_append_html_escaped(out, cfg->title);
+    sb_append_str(out, "</a><div class=\"toolbar\">"
+                       "<span style=\"font-weight:700\">&#128279; 分享链接</span>"
+                       "<a class=\"btn\" href=\"/\">返回首页</a>"
+                       "<button class=\"btn btn-danger\" onclick=\"revokeAll()\">全部撤销</button>"
+                       "</div></div>");
+
+    sb_append_str(out, "<div class=\"card\" style=\"padding:14px 18px;margin-bottom:14px;color:#64748b;font-size:13px\">"
+                       "分享链接无需登录即可只读浏览与下载，适合把某个文件或文件夹临时发给别人。"
+                       "可设置有效期和下载次数上限，撤销后立即失效；写入类操作在分享页一律禁止。</div>");
+
+    share_entry_t *arr = NULL;
+    int count = 0;
+    if (share_list(cfg, &arr, &count) != 0) count = 0;
+
+    sb_append_str(out, "<div class=\"card\" style=\"padding:16px\">");
+    if (count == 0) {
+        sb_append_str(out, "<div style=\"text-align:center;color:#64748b;padding:24px\">"
+                           "还没有分享链接。在目录页对文件或文件夹点「分享」即可创建。</div>");
+    } else {
+        sb_append_str(out, "<table><thead><tr><th>内容路径</th><th style=\"width:150px\">备注</th>"
+                           "<th style=\"width:120px\">创建时间</th><th style=\"width:120px\">有效期</th>"
+                           "<th style=\"width:110px\">下载次数</th><th style=\"width:170px\">操作</th>"
+                           "</tr></thead><tbody>");
+        for (int i = 0; i < count; i++) {
+            char created[64], expire[64];
+            format_mtime(arr[i].created_at, created, sizeof(created));
+            if (arr[i].expire_at > 0) format_mtime(arr[i].expire_at, expire, sizeof(expire));
+            else snprintf(expire, sizeof(expire), "永久");
+            sb_append_str(out, "<tr class=\"frow\"><td><a class=\"fname\" href=\"/s/");
+            sb_append_html_escaped(out, arr[i].token);
+            sb_append_str(out, "\" target=\"_blank\">&#128279; ");
+            sb_append_html_escaped(out, arr[i].vpath);
+            sb_append_str(out, "</a></td><td class=\"meta\">");
+            sb_append_html_escaped(out, arr[i].note[0] ? arr[i].note : "-");
+            sb_append_str(out, "</td><td class=\"meta\">");
+            sb_append_html_escaped(out, created);
+            sb_append_str(out, "</td><td class=\"meta\">");
+            sb_append_html_escaped(out, expire);
+            sb_append_str(out, "</td><td class=\"meta\">");
+            char dl[64];
+            if (arr[i].max_downloads >= 0) {
+                snprintf(dl, sizeof(dl), "%lld / %lld", (long long)arr[i].downloads,
+                         (long long)arr[i].max_downloads);
+            } else {
+                snprintf(dl, sizeof(dl), "%lld / 不限", (long long)arr[i].downloads);
+            }
+            sb_append_html_escaped(out, dl);
+            sb_append_str(out, "</td><td><div class=\"actions\">"
+                               "<button class=\"btn\" data-token=\"");
+            sb_append_html_escaped(out, arr[i].token);
+            sb_append_str(out, "\" onclick=\"copyShare(this)\">复制链接</button>"
+                               "<button class=\"btn btn-danger\" data-token=\"");
+            sb_append_html_escaped(out, arr[i].token);
+            sb_append_str(out, "\" onclick=\"revokeShare(this)\">撤销</button>"
+                               "</div></td></tr>");
+        }
+        sb_append_str(out, "</tbody></table>");
+    }
+    free(arr);
+    sb_append_str(out, "</div>");
+
+    sb_append_str(out,
+        "<script>"
+        "function shareUrl(t){return location.origin+'/s/'+t;}"
+        "async function copyShare(btn){"
+        "var t=btn.getAttribute('data-token'),u=shareUrl(t);"
+        "try{await navigator.clipboard.writeText(u);btn.textContent='已复制';}"
+        "catch(e){prompt('复制下面的链接：',u);}"
+        "setTimeout(function(){btn.textContent='复制链接';},1500);"
+        "}"
+        "async function revokeShare(btn){"
+        "var t=btn.getAttribute('data-token');"
+        "if(!confirm('撤销后该链接立即失效，确定吗？'))return;"
+        "var r=await fetch('/api/share?action=revoke&token='+encodeURIComponent(t),{method:'POST'});"
+        "var j=await r.json();"
+        "if(!j.ok){alert(j.error||'撤销失败');return;}"
+        "location.reload();"
+        "}"
+        "async function revokeAll(){"
+        "if(!confirm('确定撤销全部分享链接吗？'))return;"
+        "var r=await fetch('/api/share?action=revoke_all',{method:'POST'});"
+        "var j=await r.json();"
+        "if(!j.ok){alert(j.error||'操作失败');return;}"
         "location.reload();"
         "}"
         "</script></div></body></html>");
