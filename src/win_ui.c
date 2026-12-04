@@ -14,6 +14,36 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Uniform layout grid (pixels). Every section uses the same left label
+ * column and row pitch so nothing can drift or overlap:
+ *   MARGIN      - window content margin
+ *   LABEL_X/W   - section captions and field labels
+ *   FIELD_X     - first input control
+ *   FIELD_W     - single full-width input
+ *   ROW         - vertical pitch inside a section (22px control + 4px gap)
+ *   SEC_GAP     - gap between two section frames
+ * The client area is derived from these (UI_CLIENT_W/H), never hard-coded. */
+#define UI_MARGIN      16
+#define UI_LABEL_X     UI_MARGIN
+#define UI_LABEL_W     78
+#define UI_FIELD_X     (UI_LABEL_X + UI_LABEL_W)   /* 94 */
+#define UI_FIELD_W     380                        /* ends at 474 */
+#define UI_RIGHT       (UI_FIELD_X + UI_FIELD_W)   /* 474 */
+
+/* Compact vertical rhythm: 22px controls on a 26px pitch, 10px between
+ * frames and one 20px caption line per frame. */
+#define UI_H           22
+#define UI_ROW         26
+#define UI_SEC_GAP     10
+#define UI_CAP         20   /* frame caption band */
+#define UI_PAD         6    /* space under the last row of a frame */
+#define UI_SEC_H(r)    (UI_CAP + (r) * UI_ROW + UI_PAD)
+
+/* Client area is derived from the content, never hard-coded: frames span
+ * UI_MARGIN-8 .. UI_RIGHT+8, so add a matching right margin. */
+#define UI_CLIENT_W    (UI_RIGHT + 8 + UI_MARGIN)  /* 498 */
+#define UI_CLIENT_H    716
+
 /* 兼容极老 SDK：NOTIFYICON_VERSION_4 未定义时兜底 */
 #ifndef NOTIFYICON_VERSION_4
 #define NOTIFYICON_VERSION_4 4
@@ -730,36 +760,6 @@ static void label(const wchar_t *text, int x, int y, int w) {
 static void group_box(const wchar_t *text, int x, int y, int w, int h) {
     control(L"BUTTON", text, BS_GROUPBOX, x, y, w, h, 0);
 }
-
-/* Uniform layout grid (pixels). Every section uses the same left label
- * column and row pitch so nothing can drift or overlap:
- *   MARGIN      - window content margin
- *   LABEL_X/W   - section captions and field labels
- *   FIELD_X     - first input control
- *   FIELD_W     - single full-width input
- *   ROW         - vertical pitch inside a section (22px control + 4px gap)
- *   SEC_GAP     - gap between two section frames
- * The client area is derived from these (UI_CLIENT_W/H), never hard-coded. */
-#define UI_MARGIN      16
-#define UI_LABEL_X     UI_MARGIN
-#define UI_LABEL_W     78
-#define UI_FIELD_X     (UI_LABEL_X + UI_LABEL_W)   /* 94 */
-#define UI_FIELD_W     380                        /* ends at 474 */
-#define UI_RIGHT       (UI_FIELD_X + UI_FIELD_W)   /* 474 */
-
-/* Compact vertical rhythm: 22px controls on a 26px pitch, 10px between
- * frames and one 20px caption line per frame. */
-#define UI_H           22
-#define UI_ROW         26
-#define UI_SEC_GAP     10
-#define UI_CAP         20   /* frame caption band */
-#define UI_PAD         6    /* space under the last row of a frame */
-#define UI_SEC_H(r)    (UI_CAP + (r) * UI_ROW + UI_PAD)
-
-/* Client area is derived from the content, never hard-coded: frames span
- * UI_MARGIN-8 .. UI_RIGHT+8, so add a matching right margin. */
-#define UI_CLIENT_W    (UI_RIGHT + 8 + UI_MARGIN)  /* 498 */
-#define UI_CLIENT_H    716
 
 static void create_controls(void) {
     /* Every frame advances y by its own computed height, so adding a row can
