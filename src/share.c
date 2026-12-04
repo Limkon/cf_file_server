@@ -8,10 +8,6 @@
 #include <string.h>
 #include <time.h>
 
-#ifdef _WIN32
-#include <stdlib.h> /* rand_s */
-#endif
-
 static share_entry_t g_shares[CFFS_SHARE_MAX];
 static int g_share_count = 0;
 static cffs_mutex_t g_share_lock;
@@ -54,33 +50,13 @@ static void share_file_path(server_config_t *cfg, char *out, size_t out_sz) {
     snprintf(out + len, out_sz - len, "%sshares.conf", PATH_SEP_STR);
 }
 
-/* Fill bytes from the platform CSPRNG; returns false when unavailable. */
-static bool secure_random_bytes(unsigned char *buf, size_t len) {
-#ifdef _WIN32
-    /* BCryptGenRandom lives in bcrypt, but rand_s is part of the CRT and is
-     * backed by RtlGenRandom on every supported Windows version. */
-    for (size_t i = 0; i < len; i++) {
-        unsigned int v = 0;
-        if (rand_s(&v) != 0) return false;
-        buf[i] = (unsigned char)(v & 0xff);
-    }
-    return true;
-#else
-    FILE *fp = fopen("/dev/urandom", "rb");
-    if (!fp) return false;
-    size_t got = fread(buf, 1, len, fp);
-    fclose(fp);
-    return got == len;
-#endif
-}
-
 static void make_token(char *out, size_t out_sz) {
     /* Alphabet without look-alike characters (0/o/1/l/i). Indexing is modulo
      * ARRAY_LEN so every drawn byte yields a printable character. */
     static const char alphabet[] = "abcdefghjkmnpqrstuvwxyz23456789";
     const size_t alpha_len = sizeof(alphabet) - 1;
     unsigned char raw[CFFS_SHARE_TOKEN_LEN];
-    if (!secure_random_bytes(raw, sizeof(raw))) {
+    if (platform_random_bytes(raw, sizeof(raw)) != 0) {
         /* Extremely unlikely: fall back to time + address entropy. */
         unsigned long long seed = (unsigned long long)time(NULL) ^
                                   (unsigned long long)(size_t)out;

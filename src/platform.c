@@ -5,6 +5,7 @@
 #include <string.h>
 
 #ifdef _WIN32
+#include <bcrypt.h>
 #include <direct.h>
 #include <io.h>
 
@@ -161,6 +162,15 @@ int fs_fseek64(FILE *fp, uint64_t offset, int origin) {
 
 int64_t fs_ftell64(FILE *fp) {
     return _ftelli64(fp);
+}
+
+int platform_random_bytes(unsigned char *buf, size_t len) {
+    if (!buf || len == 0) return 0;
+    /* BCryptGenRandom with BCRYPT_USE_SYSTEM_PREFERRED_RNG needs no provider
+     * handle and is available on Windows 7+ (also under MinGW-w64). */
+    NTSTATUS st = BCryptGenRandom(NULL, buf, (ULONG)len,
+                                  BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+    return (st == 0) ? 0 : -1;
 }
 
 int fs_mkdir_utf8(const char *utf8_path) {
@@ -409,6 +419,15 @@ int fs_fseek64(FILE *fp, uint64_t offset, int origin) {
 
 int64_t fs_ftell64(FILE *fp) {
     return (int64_t)ftello(fp);
+}
+
+int platform_random_bytes(unsigned char *buf, size_t len) {
+    if (!buf || len == 0) return 0;
+    FILE *fp = fopen("/dev/urandom", "rb");
+    if (!fp) return -1;
+    size_t got = fread(buf, 1, len, fp);
+    fclose(fp);
+    return (got == len) ? 0 : -1;
 }
 
 int fs_mkdir_utf8(const char *utf8_path) {

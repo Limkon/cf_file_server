@@ -12,6 +12,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Poll read-ready flag: WinSock spells it differently from POSIX. */
+#ifdef _WIN32
+#define POLLIN_EVT POLLRDNORM
+#else
+#define POLLIN_EVT POLLIN
+#endif
+
 /* A port is TLS-serving when HTTPS is enabled and a usable context was built. */
 #define TLS_IS_ACTIVE(cfg_ptr) \
     ((cfg_ptr)->enable_https && (cfg_ptr)->https_port > 0 && tls_available() && \
@@ -186,16 +193,20 @@ int server_run_forever(server_config_t *cfg) {
         struct pollfd sd[2];
         int nfds = 0;
         sd[nfds].fd = listen_fd;
-        sd[nfds].events = POLLIN;
+        sd[nfds].events = POLLIN_EVT;
         sd[nfds].revents = 0;
         nfds++;
         if (tls_fd != INVALID_SOCK) {
             sd[nfds].fd = tls_fd;
-            sd[nfds].events = POLLIN;
+            sd[nfds].events = POLLIN_EVT;
             sd[nfds].revents = 0;
             nfds++;
         }
+#ifdef _WIN32
+        int pr = WSAPoll(sd, (ULONG)nfds, -1);
+#else
         int pr = poll(sd, (nfds_t)nfds, -1);
+#endif
         if (pr < 0) {
 #ifdef _WIN32
             continue;
@@ -206,7 +217,7 @@ int server_run_forever(server_config_t *cfg) {
         }
 
         for (int i = 0; i < nfds; i++) {
-            if (!(sd[i].revents & POLLIN)) continue;
+            if (!(sd[i].revents & POLLIN_EVT)) continue;
             struct sockaddr_in caddr;
 #ifdef _WIN32
             int clen = sizeof(caddr);
