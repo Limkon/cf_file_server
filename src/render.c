@@ -178,7 +178,7 @@ static const char *SHARE_JS =
     "  var j=await r.json();\n"
     "  if(!j.ok){alert(j.error||'创建分享失败');return;}\n"
     "  var url=location.origin+j.url;\n"
-    "  try{await navigator.clipboard.writeText(url);alert('分享链接已创建并复制到剪贴板：\n'+url);}\n"
+    "  try{await navigator.clipboard.writeText(url);alert('分享链接已创建并复制到剪贴板：\\n'+url);}\n"
     "  catch(e){prompt('分享链接已创建：',url);}\n"
     "}\n";
 
@@ -186,7 +186,15 @@ static const char *SHARE_JS =
  * from BATCH_JS so no literal exceeds the -Wpedantic 4095-char limit. */
 static const char *FILEOP_JS =
     "async function fileopPost(qs){\n"
-    "  var r=await fetch('/api/fileop?'+qs,{method:'POST'});\n"
+    "  var headers={};\n"
+    /* Moving/renaming removes the entry from its old place, so the server
+     * requires the delete password for those two actions as well. */
+    "  if(REQUIRE_DEL_PASS&&/action=(move|rename)/.test(qs)){\n"
+    "    var dp=prompt('请输入删除密码:');\n"
+    "    if(dp===null)return false;\n"
+    "    headers={'X-CFFS-Delete-Password':dp};\n"
+    "  }\n"
+    "  var r=await fetch('/api/fileop?'+qs,{method:'POST',headers:headers});\n"
     "  var j=await r.json();\n"
     "  if(!j.ok){alert(j.error||'操作失败');return false;}\n"
     "  location.reload();\n"
@@ -201,7 +209,7 @@ static const char *FILEOP_JS =
     "async function moveCopyItem(btn,kind){\n"
     "  var target=btn.getAttribute('data-target');\n"
     "  var label=kind==='copy'?'复制到（目标目录虚拟路径）':'移动到（目标目录虚拟路径）';\n"
-    "  var dest=prompt(label+'：\n例如 /D盘/备份 或 /D盘','/');\n"
+    "  var dest=prompt(label+'，例如 /D盘/备份 或 /D盘：','/');\n"
     "  if(dest===null||dest==='')return;\n"
     "  if(dest.charAt(0)!=='/')dest='/'+dest;\n"
     "  await fileopPost('action='+kind+'&path='+encodeURIComponent(target)+'&dest='+encodeURIComponent(dest));\n"

@@ -26,11 +26,48 @@ jobs:
           make clean
           make CFLAGS="-O2 -Wall -Wextra -Wpedantic -Werror -std=gnu11 -Iinclude"
 
+      - name: Check embedded page JavaScript parses
+        run: |
+          # A single stray backslash in a C string literal once emitted a real
+          # newline inside a JS string, breaking the whole <script> block and
+          # silently disabling every row action (rename/move/copy/share/delete).
+          node --version
+          python3 scripts/check_web_js.py
+
       - name: Compile with strict warnings (OpenSSL / HTTPS enabled)
         run: |
           make clean
           make CFLAGS="-O2 -Wall -Wextra -Wpedantic -Werror -std=gnu11 -Iinclude -DCFFS_HAVE_TLS" LDFLAGS="-pthread -lssl -lcrypto"
           test -x cf_file_server
+
+      - name: Smoke test hardened build (FORTIFY catches stack overflows)
+        run: |
+          # The plain build silently survives some overflows; _FORTIFY_SOURCE
+          # aborts on them. A realpath() into a fixed 2048-byte buffer used to
+          # kill the process at startup only in this configuration.
+          make clean
+          make CFLAGS="-O2 -Wall -Wextra -Wpedantic -Werror -std=gnu11 -Iinclude -D_FORTIFY_SOURCE=2 -fstack-protector-strong" \
+               LDFLAGS="-pthread -fstack-protector-strong"
+          mkdir -p /tmp/hard/mnt
+          echo hi > /tmp/hard/mnt/a.txt
+          printf 'bind_addr=127.0.0.1\nport=18500\ntitle=hard\nusername=admin\npassword=pw\nallow_delete=1\n[mounts]\nd=/tmp/hard/mnt\n' > /tmp/hard/config.ini
+          ./cf_file_server -c /tmp/hard/config.ini > /tmp/hard/log.txt 2>&1 &
+          srv=$!
+          ok=0
+          for _ in $(seq 1 50); do
+            if curl -sf -o /dev/null -u admin:pw http://127.0.0.1:18500/; then ok=1; break; fi
+            kill -0 $srv 2>/dev/null || break
+            sleep 0.2
+          done
+          code_d=$(curl -s -o /dev/null -w '%{http_code}' -u admin:pw http://127.0.0.1:18500/d || true)
+          kill $srv 2>/dev/null || true
+          cat /tmp/hard/log.txt
+          if grep -q 'buffer overflow\|stack smashing' /tmp/hard/log.txt; then
+            echo "::error::加固构建检测到缓冲区溢出"; exit 1
+          fi
+          test "$ok" = "1" || { echo "::error::服务未能就绪"; exit 1; }
+          test "$code_d" = "200" || { echo "::error::目录页返回 $code_d"; exit 1; }
+          echo "ok: 加固构建启动正常，目录页 200"
 
       - name: Package Linux binary
         run: |

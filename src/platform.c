@@ -366,16 +366,19 @@ int fs_stat_utf8(const char *utf8_path, fs_info_t *out) {
 int fs_canonicalize_utf8(const char *utf8_path, char *out_buf, size_t out_sz) {
     if (!utf8_path || !out_buf || out_sz < 2) return -1;
 
-    char resolved[CFFS_MAX_PATH];
-    if (realpath(utf8_path, resolved) != NULL) {
+    /* realpath(path, buf) may write PATH_MAX bytes, which can exceed a
+     * CFFS_MAX_PATH buffer; ask glibc to allocate instead and copy with a
+     * length check. */
+    char *resolved = realpath(utf8_path, NULL);
+    if (resolved) {
         size_t len = strlen(resolved);
         while (len > 1 && resolved[len - 1] == '/') {
-            resolved[len - 1] = '\0';
-            len--;
+            resolved[--len] = '\0';
         }
-        if (len + 1 > out_sz) return -1;
-        memcpy(out_buf, resolved, len + 1);
-        return 0;
+        int rc = (len + 1 > out_sz) ? -1 : 0;
+        if (rc == 0) memcpy(out_buf, resolved, len + 1);
+        free(resolved);
+        return rc;
     }
 
     /* If final component does not exist yet, resolve parent + append leaf */
@@ -394,18 +397,20 @@ int fs_canonicalize_utf8(const char *utf8_path, char *out_buf, size_t out_sz) {
         return -1;
     }
 
-    char parent_buf[CFFS_MAX_PATH];
+    char *parent_buf = NULL;
     if (slash == tmp) {
-        strcpy(parent_buf, "/");
+        parent_buf = (char *)"/";
     } else {
         *slash = '\0';
-        if (realpath(tmp, parent_buf) == NULL) return -1;
+        parent_buf = realpath(tmp, NULL);
+        if (!parent_buf) return -1;
     }
 
     int n = snprintf(out_buf, out_sz, "%s%s%s",
                      parent_buf,
                      (strcmp(parent_buf, "/") == 0) ? "" : "/",
                      leaf);
+    if (parent_buf != (char *)"/") free(parent_buf);
     return (n > 0 && (size_t)n < out_sz) ? 0 : -1;
 }
 

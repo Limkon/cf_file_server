@@ -235,6 +235,31 @@ static void handle_api_fileop(server_config_t *cfg, sock_t client, const http_re
         return;
     }
 
+    /* Renaming or moving an entry removes it from its old location, so it must
+     * be gated by the delete password exactly like deletion is — otherwise the
+     * password could be bypassed by moving files instead of deleting them. */
+    if ((is_move || is_rename) && cfg->delete_password[0] != '\0') {
+        long retry_after = 0;
+        if (auth_is_blocked(AUTH_CH_DELETE, req->client_ip, &retry_after)) {
+            auth_send_blocked(client, retry_after, "移动/重命名");
+            return;
+        }
+        char provided[256] = {0};
+        if (req->delete_pass_header[0] != '\0') {
+            snprintf(provided, sizeof(provided), "%s", req->delete_pass_header);
+        } else {
+            query_get_param(req->query, "delpass", provided, sizeof(provided));
+        }
+        if (!auth_check_delete_password(cfg, provided)) {
+            auth_record_result(AUTH_CH_DELETE, req->client_ip, false, provided[0] != '\0');
+            audit_log(cfg, req->client_ip, req->auth_user,
+                      is_move ? "MOVE" : "RENAME", vpath, "密码错误");
+            send_json_err(client, 403, "删除密码错误或未提供，拒绝移动/重命名");
+            return;
+        }
+        auth_record_result(AUTH_CH_DELETE, req->client_ip, true, true);
+    }
+
     /* Removing the original entry needs the same rights as deleting it. */
     if ((is_move || is_rename) &&
         (src_st.is_dir ? !(req->acct_perms & ACCT_P_MKDIR) : !(req->acct_perms & ACCT_P_DELETE))) {
@@ -243,13 +268,15 @@ static void handle_api_fileop(server_config_t *cfg, sock_t client, const http_re
     }
 
     char name[CFFS_MAX_NAME] = {0};
-    if (is_rename || is_copy) {
+    if (is_rename) {
         if (query_get_param(req->query, "name", name, sizeof(name)) != 0 || name[0] == '\0') {
             send_json_err(client, 400, "缺少 name 参数");
             return;
         }
     } else {
-        /* Moving keeps the original name unless the caller renames on the way. */
+        /* move and copy keep the original name unless the caller renames on the
+         * way; both are "put this entry into that folder" operations, so an
+         * omitted name must not be an error (copy used to demand one). */
         query_get_param(req->query, "name", name, sizeof(name));
         if (name[0] == '\0') {
             const char *leaf = strrchr(src_res.clean_vpath, '/');
