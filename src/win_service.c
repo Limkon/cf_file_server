@@ -43,8 +43,20 @@ static void WINAPI service_main(DWORD argc, LPWSTR *argv) {
         return;
     }
     char dir[CFFS_MAX_PATH], path[CFFS_MAX_PATH];
-    if (platform_get_exe_dir(dir, sizeof(dir)) == 0) snprintf(path, sizeof(path), "%s\\config.ini", dir);
-    else snprintf(path, sizeof(path), "config.ini");
+    if (platform_get_exe_dir(dir, sizeof(dir)) == 0) {
+        /* Build the path with bounded copies: a "%s\config.ini" snprintf can
+         * truncate for a long exe dir and trips -Wformat-truncation on MinGW. */
+        size_t dlen = strlen(dir);
+        size_t need = dlen + strlen("\\config.ini") + 1;
+        if (need <= sizeof(path)) {
+            memcpy(path, dir, dlen);
+            memcpy(path + dlen, "\\config.ini", strlen("\\config.ini") + 1);
+        } else {
+            snprintf(path, sizeof(path), "config.ini");
+        }
+    } else {
+        snprintf(path, sizeof(path), "config.ini");
+    }
     server_config_t cfg;
     config_init_defaults(&cfg);
     if (config_load_or_create(&cfg, path) != 0) {

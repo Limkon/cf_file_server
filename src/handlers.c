@@ -993,7 +993,8 @@ static void handle_api_download_zip(server_config_t *cfg, sock_t client, http_re
     }
     {
         char detail[64];
-        snprintf(detail, sizeof(detail), "%zu项", n);
+        /* %zu is not portable across older MinGW CRTs; cast to unsigned long. */
+        snprintf(detail, sizeof(detail), "%lu项", (unsigned long)n);
         audit_log(cfg, req->client_ip, req->auth_user, "ZIP", detail, "OK");
     }
     sb_free(&headers);
