@@ -39,13 +39,9 @@
 #define ID_UPLOAD 305
 #define ID_MKDIR 306
 #define ID_DELETE 307
-#define ID_WEBMOUNT 308
 #define ID_STARTUP 309
-#define ID_CTRL 310
-#define ID_ALT 311
-#define ID_SHIFT 312
-#define ID_WIN 313
-#define ID_KEY 314
+#define ID_HOTKEY_ENABLE 310
+#define ID_HOTKEY_CAPTURE 311
 #define ID_STATUS 315
 #define ID_TRAY 316
 #define ID_POWER 317
@@ -63,6 +59,8 @@ static HANDLE g_instance_mutex;
 static HFONT g_app_font;
 static bool g_tray_added;
 static bool g_server_owned_by_service;
+static bool g_hotkey_capturing;
+static bool g_hotkey_registered;
 
 static BOOL CALLBACK set_child_font(HWND child, LPARAM font) {
     SendMessageW(child, WM_SETFONT, (WPARAM)font, TRUE);
@@ -122,24 +120,112 @@ static int startup_set(bool enabled) {
     return rc == ERROR_SUCCESS ? 0 : -1;
 }
 
-static UINT hotkey_mods(void) {
-    UINT mods = MOD_NOREPEAT;
-    if (IsDlgButtonChecked(g_hwnd, ID_CTRL) == BST_CHECKED) mods |= MOD_CONTROL;
-    if (IsDlgButtonChecked(g_hwnd, ID_ALT) == BST_CHECKED) mods |= MOD_ALT;
-    if (IsDlgButtonChecked(g_hwnd, ID_SHIFT) == BST_CHECKED) mods |= MOD_SHIFT;
-    if (IsDlgButtonChecked(g_hwnd, ID_WIN) == BST_CHECKED) mods |= MOD_WIN;
-    return mods;
+/* ---- 全局唤出快捷键（录制式设置，参考 Shutdwon 实现） ----
+ * 界面一行：启用勾选 + 组合显示按钮，点击按钮后直接在键盘上按下新组合。 */
+
+static bool is_hotkey_modifier_key(WPARAM vk) {
+    switch (vk) {
+        case VK_SHIFT: case VK_LSHIFT: case VK_RSHIFT:
+        case VK_CONTROL: case VK_LCONTROL: case VK_RCONTROL:
+        case VK_MENU: case VK_LMENU: case VK_RMENU:
+        case VK_LWIN: case VK_RWIN:
+            return true;
+        default:
+            return false;
+    }
 }
 
-static int selected_key(void) {
-    int index = (int)SendDlgItemMessageW(g_hwnd, ID_KEY, CB_GETCURSEL, 0, 0);
-    if (index < 0) return 'F';
-    return (int)SendDlgItemMessageW(g_hwnd, ID_KEY, CB_GETITEMDATA, (WPARAM)index, 0);
+/* 从键盘消息解析主键码（排除纯修饰键与 Esc），不可用返回 0。 */
+static UINT hotkey_vk_from_key(WPARAM vk) {
+    if (is_hotkey_modifier_key(vk)) return 0;
+    if (vk == VK_ESCAPE) return 0; /* Esc 保留给“取消录制” */
+    if (vk > 0xFF) return 0;
+    return (UINT)vk;
 }
 
-static bool register_hotkey_from_ui(void) {
-    UnregisterHotKey(g_hwnd, HOTKEY_ID);
-    return RegisterHotKey(g_hwnd, HOTKEY_ID, hotkey_mods(), (UINT)selected_key()) != 0;
+/* 组合格式化为可读文本，如 "Ctrl+Alt+F"、"Win+Shift+F5"。 */
+static void format_hotkey_text(UINT modifiers, UINT vk, wchar_t *buf, int cap) {
+    if (!buf || cap <= 0) return;
+    /* 修饰键顺序固定为 Win/Ctrl/Alt/Shift，与 Windows 自身写法一致。 */
+    wchar_t mods[32] = L"";
+    if (modifiers & MOD_WIN) wcscat(mods, L"Win+");
+    if (modifiers & MOD_CONTROL) wcscat(mods, L"Ctrl+");
+    if (modifiers & MOD_ALT) wcscat(mods, L"Alt+");
+    if (modifiers & MOD_SHIFT) wcscat(mods, L"Shift+");
+
+    wchar_t key[64] = L"";
+    if ((vk >= '0' && vk <= '9') || (vk >= 'A' && vk <= 'Z')) {
+        key[0] = (wchar_t)vk;
+        key[1] = L'\0';
+    } else if (vk >= (UINT)VK_F1 && vk <= (UINT)VK_F24) {
+        swprintf(key, 64, L"F%u", vk - (UINT)VK_F1 + 1);
+    } else if (vk >= (UINT)VK_NUMPAD0 && vk <= (UINT)VK_NUMPAD9) {
+        swprintf(key, 64, L"Num%u", vk - (UINT)VK_NUMPAD0);
+    } else {
+        /* 其余按键用扫描码换本地化名称（方向键、Home/End 等）。 */
+        UINT scan = MapVirtualKeyW(vk, MAPVK_VK_TO_VSC);
+        LONG lparam = (LONG)(scan << 16);
+        switch (vk) {
+            case VK_INSERT: case VK_DELETE: case VK_HOME: case VK_END:
+            case VK_PRIOR: case VK_NEXT: case VK_LEFT: case VK_RIGHT:
+            case VK_UP: case VK_DOWN: case VK_DIVIDE: case VK_NUMLOCK:
+                lparam |= (1L << 24); /* 扩展位，否则会取到小键盘键名 */
+                break;
+            default:
+                break;
+        }
+        if (GetKeyNameTextW(lparam, key, 64) == 0) {
+            swprintf(key, 64, L"0x%02X", vk);
+        }
+    }
+    swprintf(buf, cap, L"%ls%ls", mods, key);
+}
+
+static void unregister_app_hotkey(void) {
+    if (g_hotkey_registered) {
+        UnregisterHotKey(g_hwnd, HOTKEY_ID);
+        g_hotkey_registered = false;
+    }
+}
+
+/* 按当前配置注册/重注册。返回 true 表示处于期望状态。 */
+static bool apply_hotkey_from_cfg(void) {
+    unregister_app_hotkey();
+    if (!g_cfg.enable_hotkey) return true;
+
+    UINT mods = (UINT)g_cfg.hotkey_modifiers & (MOD_ALT | MOD_CONTROL | MOD_SHIFT | MOD_WIN);
+    UINT vk = (UINT)g_cfg.hotkey_vk;
+    /* 没有修饰键的热键会吞掉普通按键，拒绝注册。 */
+    if (mods == 0 || vk == 0) return false;
+    if (!RegisterHotKey(g_hwnd, HOTKEY_ID, mods | MOD_NOREPEAT, vk)) return false;
+    g_hotkey_registered = true;
+    return true;
+}
+
+static void show_hotkey_register_failure(void) {
+    wchar_t combo[64];
+    wchar_t msg[256];
+    format_hotkey_text((UINT)g_cfg.hotkey_modifiers, (UINT)g_cfg.hotkey_vk, combo, 64);
+    swprintf(msg, 256, L"热键 %ls 注册失败，可能已被其他程序占用。\n可在设置里换一个组合，或关闭热键。", combo);
+    MessageBoxW(g_hwnd, msg, L"热键", MB_OK | MB_ICONWARNING | MB_TOPMOST);
+}
+
+/* 刷新热键行控件：启用勾选 + 组合文本（录制中显示提示，未启用时禁用按钮）。 */
+static void refresh_hotkey_controls(void) {
+    if (!g_hwnd) return;
+    CheckDlgButton(g_hwnd, ID_HOTKEY_ENABLE, g_cfg.enable_hotkey ? BST_CHECKED : BST_UNCHECKED);
+    if (g_hotkey_capturing) {
+        SetDlgItemTextW(g_hwnd, ID_HOTKEY_CAPTURE, L"请按下新组合(Esc取消)");
+        EnableWindow(GetDlgItem(g_hwnd, ID_HOTKEY_CAPTURE), TRUE);
+    } else if (g_cfg.enable_hotkey) {
+        wchar_t combo[64];
+        format_hotkey_text((UINT)g_cfg.hotkey_modifiers, (UINT)g_cfg.hotkey_vk, combo, 64);
+        SetDlgItemTextW(g_hwnd, ID_HOTKEY_CAPTURE, combo);
+        EnableWindow(GetDlgItem(g_hwnd, ID_HOTKEY_CAPTURE), TRUE);
+    } else {
+        SetDlgItemTextW(g_hwnd, ID_HOTKEY_CAPTURE, L"未启用");
+        EnableWindow(GetDlgItem(g_hwnd, ID_HOTKEY_CAPTURE), FALSE);
+    }
 }
 
 static void show_window(void) {
@@ -215,17 +301,14 @@ static void save_settings(void) {
     g_cfg.allow_download = IsDlgButtonChecked(g_hwnd, ID_DOWNLOAD) == BST_CHECKED;
     g_cfg.allow_mkdir = IsDlgButtonChecked(g_hwnd, ID_MKDIR) == BST_CHECKED;
     g_cfg.allow_delete = IsDlgButtonChecked(g_hwnd, ID_DELETE) == BST_CHECKED;
-    g_cfg.allow_web_mount = IsDlgButtonChecked(g_hwnd, ID_WEBMOUNT) == BST_CHECKED;
     g_cfg.allow_power_control = IsDlgButtonChecked(g_hwnd, ID_POWER) == BST_CHECKED;
     g_cfg.start_with_windows = IsDlgButtonChecked(g_hwnd, ID_STARTUP) == BST_CHECKED;
     g_cfg.hide_on_startup = IsDlgButtonChecked(g_hwnd, ID_HIDE_ON_STARTUP) == BST_CHECKED;
     g_cfg.show_tray_icon = IsDlgButtonChecked(g_hwnd, ID_TRAY) == BST_CHECKED;
-    g_cfg.hotkey_modifiers = (int)(hotkey_mods() & ~MOD_NOREPEAT);
-    g_cfg.hotkey_vk = selected_key();
+    g_cfg.enable_hotkey = IsDlgButtonChecked(g_hwnd, ID_HOTKEY_ENABLE) == BST_CHECKED;
 
-    if (!register_hotkey_from_ui()) {
-        MessageBoxW(g_hwnd, L"快捷键已被其他程序占用，请换一个组合。", APP_TITLE, MB_ICONERROR);
-        return;
+    if (!apply_hotkey_from_cfg() && g_cfg.enable_hotkey) {
+        show_hotkey_register_failure();
     }
     if (config_save(&g_cfg) != 0 || startup_set(g_cfg.start_with_windows) != 0) {
         MessageBoxW(g_hwnd, L"保存失败，请检查配置文件或注册表权限。", APP_TITLE, MB_ICONERROR);
@@ -238,8 +321,29 @@ static void save_settings(void) {
 static void update_service_status(void) {
     if (!g_hwnd) return;
     const wchar_t *text = win_service_is_running() ? L"运行中（服务优先）" :
-                          win_service_is_installed() ? L"已安装（下次开机自动运行）" : L"未安装";
+                          win_service_is_installed() ? L"已安装" : L"未安装";
     SetDlgItemTextW(g_hwnd, ID_SERVICE_STATUS, text);
+}
+
+/* 状态栏第三行按热键实际状态动态生成，避免写死组合误导用户。 */
+static void update_status_text(void) {
+    if (!g_hwnd) return;
+    wchar_t status[256];
+    if (g_cfg.enable_hotkey && g_hotkey_registered) {
+        wchar_t combo[64];
+        format_hotkey_text((UINT)g_cfg.hotkey_modifiers, (UINT)g_cfg.hotkey_vk, combo, 64);
+        swprintf(status, 256,
+            g_server_owned_by_service
+            ? L"服务状态：Windows 服务正在运行\r\n桌面程序：仅提供配置管理，不重复监听端口。\r\n恢复界面：单击/双击托盘图标或按 %ls。"
+            : L"服务状态：桌面程序正在后台运行\r\n操作提示：关闭主界面只会隐藏程序。\r\n恢复界面：单击/双击托盘图标或按 %ls。",
+            combo);
+    } else {
+        swprintf(status, 256, L"%ls",
+            g_server_owned_by_service
+            ? L"服务状态：Windows 服务正在运行\r\n桌面程序：仅提供配置管理，不重复监听端口。\r\n恢复界面：单击/双击托盘图标。"
+            : L"服务状态：桌面程序正在后台运行\r\n操作提示：关闭主界面只会隐藏程序。\r\n恢复界面：单击/双击托盘图标。");
+    }
+    SetDlgItemTextW(g_hwnd, ID_STATUS, status);
 }
 
 static void service_action(bool install) {
@@ -281,7 +385,6 @@ static void create_controls(void) {
     control(L"BUTTON", L"下载", BS_AUTOCHECKBOX, 155, 206, 50, 24, ID_DOWNLOAD);
     control(L"BUTTON", L"新建/移除目录", BS_AUTOCHECKBOX, 205, 206, 110, 24, ID_MKDIR);
     control(L"BUTTON", L"删除", BS_AUTOCHECKBOX, 315, 206, 50, 24, ID_DELETE);
-    control(L"BUTTON", L"网页挂载", BS_AUTOCHECKBOX, 365, 206, 70, 24, ID_WEBMOUNT);
     label(L"远程控制:", 20, 246, 80);
     control(L"BUTTON", L"允许关机 / 重启", BS_AUTOCHECKBOX, 105, 242, 145, 24, ID_POWER);
     label(L"系统服务:", 20, 282, 80);
@@ -293,31 +396,15 @@ static void create_controls(void) {
     control(L"BUTTON", L"显示托盘图标", BS_AUTOCHECKBOX, 295, 314, 125, 24, ID_TRAY);
 
     label(L"界面快捷键:", 20, 354, 80);
-    control(L"BUTTON", L"Ctrl", BS_AUTOCHECKBOX, 105, 350, 55, 24, ID_CTRL);
-    control(L"BUTTON", L"Alt", BS_AUTOCHECKBOX, 160, 350, 50, 24, ID_ALT);
-    control(L"BUTTON", L"Shift", BS_AUTOCHECKBOX, 210, 350, 60, 24, ID_SHIFT);
-    control(L"BUTTON", L"Win", BS_AUTOCHECKBOX, 270, 350, 60, 24, ID_WIN);
-    HWND combo = control(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 330, 348, 90, 200, ID_KEY);
-    for (int c = 'A'; c <= 'Z'; c++) {
-        wchar_t s[2] = {(wchar_t)c, 0};
-        int i = (int)SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)s);
-        SendMessageW(combo, CB_SETITEMDATA, i, c);
-        if (c == g_cfg.hotkey_vk) SendMessageW(combo, CB_SETCURSEL, i, 0);
-    }
-    for (int n = 1; n <= 12; n++) {
-        wchar_t s[5]; swprintf(s, 5, L"F%d", n);
-        int i = (int)SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)s);
-        SendMessageW(combo, CB_SETITEMDATA, i, VK_F1 + n - 1);
-        if (VK_F1 + n - 1 == g_cfg.hotkey_vk) SendMessageW(combo, CB_SETCURSEL, i, 0);
-    }
-    if (SendMessageW(combo, CB_GETCURSEL, 0, 0) == CB_ERR) SendMessageW(combo, CB_SETCURSEL, 5, 0);
+    control(L"BUTTON", L"启用", BS_AUTOCHECKBOX, 105, 350, 60, 24, ID_HOTKEY_ENABLE);
+    control(L"BUTTON", L"点击设置", 0, 175, 348, 180, 26, ID_HOTKEY_CAPTURE);
 
     control(L"BUTTON", L"保存设置", BS_DEFPUSHBUTTON, 20, 402, 77, 30, ID_SAVE);
     control(L"BUTTON", L"打开服务", 0, 105, 402, 77, 30, ID_BROWSER);
     control(L"BUTTON", L"高级设置", 0, 190, 402, 77, 30, ID_CONFIG);
     control(L"BUTTON", L"隐藏后台", 0, 275, 402, 77, 30, ID_HIDE);
     control(L"BUTTON", L"退出程序", 0, 360, 402, 77, 30, ID_QUIT);
-    control(L"STATIC", L"服务状态：正在后台运行\r\n操作提示：关闭主界面只会隐藏程序。\r\n恢复界面：单击/双击托盘图标或按界面快捷键。",
+    control(L"STATIC", L"服务状态：正在后台运行\r\n操作提示：关闭主界面只会隐藏程序。\r\n恢复界面：单击/双击托盘图标或按全局快捷键。",
             WS_BORDER | SS_LEFT | SS_NOPREFIX, 20, 449, 417, 68, ID_STATUS);
 
     apply_system_font();
@@ -330,19 +417,13 @@ static void create_controls(void) {
     CheckDlgButton(g_hwnd, ID_DOWNLOAD, g_cfg.allow_download ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_hwnd, ID_MKDIR, g_cfg.allow_mkdir ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_hwnd, ID_DELETE, g_cfg.allow_delete ? BST_CHECKED : BST_UNCHECKED);
-    CheckDlgButton(g_hwnd, ID_WEBMOUNT, g_cfg.allow_web_mount ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_hwnd, ID_POWER, g_cfg.allow_power_control ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_hwnd, ID_STARTUP, g_cfg.start_with_windows ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_hwnd, ID_HIDE_ON_STARTUP, g_cfg.hide_on_startup ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_hwnd, ID_TRAY, g_cfg.show_tray_icon ? BST_CHECKED : BST_UNCHECKED);
-    CheckDlgButton(g_hwnd, ID_CTRL, (g_cfg.hotkey_modifiers & MOD_CONTROL) ? BST_CHECKED : BST_UNCHECKED);
-    CheckDlgButton(g_hwnd, ID_ALT, (g_cfg.hotkey_modifiers & MOD_ALT) ? BST_CHECKED : BST_UNCHECKED);
-    CheckDlgButton(g_hwnd, ID_SHIFT, (g_cfg.hotkey_modifiers & MOD_SHIFT) ? BST_CHECKED : BST_UNCHECKED);
-    CheckDlgButton(g_hwnd, ID_WIN, (g_cfg.hotkey_modifiers & MOD_WIN) ? BST_CHECKED : BST_UNCHECKED);
     update_service_status();
-    SetDlgItemTextW(g_hwnd, ID_STATUS, g_server_owned_by_service
-        ? L"服务状态：Windows 服务正在运行\r\n桌面程序：仅提供配置管理，不重复监听端口。\r\n恢复界面：单击/双击托盘图标或按界面快捷键。"
-        : L"服务状态：桌面程序正在后台运行\r\n操作提示：关闭主界面只会隐藏程序。\r\n恢复界面：单击/双击托盘图标或按界面快捷键。");
+    refresh_hotkey_controls();
+    update_status_text();
 
 }
 
@@ -360,12 +441,70 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 case ID_SHOW: show_window(); break;
                 case ID_SERVICE_INSTALL: service_action(true); break;
                 case ID_SERVICE_REMOVE: service_action(false); break;
+                case ID_HOTKEY_ENABLE: {
+                    g_cfg.enable_hotkey = IsDlgButtonChecked(hwnd, ID_HOTKEY_ENABLE) == BST_CHECKED;
+                    if (g_cfg.enable_hotkey) {
+                        if (!apply_hotkey_from_cfg()) show_hotkey_register_failure();
+                    } else {
+                        unregister_app_hotkey();
+                    }
+                    refresh_hotkey_controls();
+                    update_status_text();
+                    break;
+                }
+                case ID_HOTKEY_CAPTURE:
+                    /* 进入录制状态：焦点拿回主窗口，此后按键由 WM_KEYDOWN 捕获 */
+                    g_hotkey_capturing = true;
+                    SetFocus(hwnd);
+                    refresh_hotkey_controls();
+                    break;
                 case ID_EXIT: DestroyWindow(hwnd); break;
             }
             return 0;
         case WM_HOTKEY:
             if (wp == HOTKEY_ID) { if (IsWindowVisible(hwnd)) ShowWindow(hwnd, SW_HIDE); else show_window(); }
             return 0;
+        case WM_KEYDOWN:
+        case WM_SYSKEYDOWN: {
+            if (!g_hotkey_capturing) break; /* 未录制则交回默认处理 */
+            /* Esc 取消录制 */
+            if (wp == VK_ESCAPE) {
+                g_hotkey_capturing = false;
+                refresh_hotkey_controls();
+                return 0;
+            }
+            /* 纯修饰键先不结束，等主键 */
+            if (is_hotkey_modifier_key(wp)) return 0;
+            UINT vk = hotkey_vk_from_key(wp);
+            if (vk == 0) return 0;
+            /* 读取实际按下的修饰键状态 */
+            UINT mods = 0;
+            if (GetKeyState(VK_CONTROL) & 0x8000) mods |= MOD_CONTROL;
+            if (GetKeyState(VK_MENU) & 0x8000) mods |= MOD_ALT;
+            if (GetKeyState(VK_SHIFT) & 0x8000) mods |= MOD_SHIFT;
+            if ((GetKeyState(VK_LWIN) & 0x8000) || (GetKeyState(VK_RWIN) & 0x8000)) mods |= MOD_WIN;
+            if (mods == 0) {
+                MessageBoxW(hwnd, L"热键必须包含至少一个修饰键（Ctrl / Alt / Shift / Win）。",
+                            L"热键", MB_OK | MB_ICONWARNING | MB_TOPMOST);
+                return 0;
+            }
+            /* 记录新组合并立即注册，失败则回滚旧组合 */
+            int old_mods = g_cfg.hotkey_modifiers;
+            int old_vk = g_cfg.hotkey_vk;
+            g_cfg.hotkey_modifiers = (int)mods;
+            g_cfg.hotkey_vk = (int)vk;
+            g_cfg.enable_hotkey = true;
+            g_hotkey_capturing = false;
+            if (!apply_hotkey_from_cfg()) {
+                g_cfg.hotkey_modifiers = old_mods;
+                g_cfg.hotkey_vk = old_vk;
+                apply_hotkey_from_cfg();
+                show_hotkey_register_failure();
+            }
+            refresh_hotkey_controls();
+            update_status_text();
+            return 0;
+        }
         case WM_TRAY: {
             /* 取低 16 位，兼容 Win7 的 v0 回调格式；单击或双击托盘图标均呼出主界面 */
             UINT evt = LOWORD(lp);
@@ -387,7 +526,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_CFFS_SHOWME: show_window(); return 0;
         case WM_CLOSE: ShowWindow(hwnd, SW_HIDE); return 0;
         case WM_DESTROY:
-            UnregisterHotKey(hwnd, HOTKEY_ID);
+            unregister_app_hotkey();
             remove_tray();
             PostQuitMessage(0); return 0;
     }
@@ -437,7 +576,9 @@ int win_ui_run(void) {
                               CW_USEDEFAULT, CW_USEDEFAULT, 465, 587, NULL, NULL, wc.hInstance, NULL);
     if (!g_hwnd) return 1;
     create_controls(); add_tray();
-    if (!register_hotkey_from_ui()) MessageBoxW(g_hwnd, L"默认快捷键被占用，请在配置窗口中修改。", APP_TITLE, MB_ICONWARNING);
+    if (!apply_hotkey_from_cfg() && g_cfg.enable_hotkey) show_hotkey_register_failure();
+    refresh_hotkey_controls();
+    update_status_text();
     if (!g_server_owned_by_service) cffs_thread_detach_spawn(server_thread, NULL);
     bool hide_initially = is_startup_invocation() && g_cfg.hide_on_startup;
     ShowWindow(g_hwnd, hide_initially ? SW_HIDE : SW_SHOW);
