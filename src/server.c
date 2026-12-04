@@ -1,4 +1,5 @@
 #include "server.h"
+#include "audit.h"
 #include "auth.h"
 #include "handlers.h"
 #include "http.h"
@@ -36,6 +37,7 @@ static void client_worker_fn(void *arg) {
 
 int server_run_forever(server_config_t *cfg) {
     auth_bruteforce_init();
+    audit_init();
 
     sock_t listen_fd = socket(AF_INET, SOCK_STREAM, 0);
     if (listen_fd == INVALID_SOCK) {
@@ -86,6 +88,19 @@ int server_run_forever(server_config_t *cfg) {
     }
     if (cfg->delete_password[0] != '\0') {
         printf("  删除保护       : 已启用删除密码，每次删除需验证\n");
+    }
+    if (cfg->power_password[0] != '\0') {
+        printf("  关机保护       : 已启用关机密码，关机/重启需验证\n");
+    }
+    if (cfg->delete_password[0] != '\0' || cfg->power_password[0] != '\0') {
+        printf("  操作密码防暴破 : 删除/关机密码独立计数，3次错误封禁（策略同登录）\n");
+    }
+    if (cfg->enable_audit_log) {
+        char audit_path[CFFS_MAX_PATH];
+        audit_get_path(cfg, audit_path, sizeof(audit_path));
+        printf("  操作审计日志   : 已启用 (%s)\n", audit_path);
+    } else {
+        printf("  操作审计日志   : 未启用 (可在 config.ini 设置 enable_audit_log)\n");
     }
     printf("  已挂载目录数   : %d 个\n", cfg->mount_count);
     for (int i = 0; i < cfg->mount_count; i++) {

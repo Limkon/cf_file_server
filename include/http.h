@@ -22,6 +22,9 @@ typedef struct {
     char cf_connecting_ip[128];
     char x_forwarded_for[512];
     char x_real_ip[128];
+    /* Resolved source IP (auth_get_client_ip), filled by handle_http_request
+     * before auth so sub-handlers can use it for audit/brute-force. */
+    char client_ip[128];
     uint64_t content_length;
 
     /* Buffered body tail read together with headers */

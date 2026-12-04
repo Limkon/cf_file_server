@@ -1,4 +1,5 @@
 #include "handlers.h"
+#include "audit.h"
 #include "auth.h"
 #include "path_guard.h"
 #include "render.h"
@@ -242,6 +243,12 @@ static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_
         send_json_err(client, 500, "文件分片写入中断或磁盘已满");
         return;
     }
+    {
+        char detail[1024];
+        snprintf(detail, sizeof(detail), "%s/%s +%llu字节", vpath, fname,
+                 (unsigned long long)(req->content_length));
+        audit_log(cfg, req->client_ip, "UPLOAD", detail, "OK");
+    }
     send_json_ok(client);
 }
 
@@ -274,6 +281,11 @@ static void handle_api_mkdir(server_config_t *cfg, sock_t client, const http_req
         send_json_err(client, 500, "新建文件夹失败（可能同名目录已存在或无权限）");
         return;
     }
+    {
+        char detail[1024];
+        snprintf(detail, sizeof(detail), "%s/%s", vpath, name);
+        audit_log(cfg, req->client_ip, "MKDIR", detail, "OK");
+    }
     send_json_ok(client);
 }
 
@@ -300,6 +312,11 @@ static void handle_api_delete(server_config_t *cfg, sock_t client, const http_re
      * must supply the correct password (header preferred, query fallback). */
     bool need_del_pass = (cfg->delete_password[0] != '\0');
     if (need_del_pass) {
+        long retry_after = 0;
+        if (auth_is_blocked(AUTH_CH_DELETE, req->client_ip, &retry_after)) {
+            auth_send_blocked(client, retry_after, "删除");
+            return;
+        }
         char provided[256] = {0};
         if (req->delete_pass_header[0] != '\0') {
             snprintf(provided, sizeof(provided), "%s", req->delete_pass_header);
@@ -307,9 +324,12 @@ static void handle_api_delete(server_config_t *cfg, sock_t client, const http_re
             query_get_param(req->query, "delpass", provided, sizeof(provided));
         }
         if (!auth_check_delete_password(cfg, provided)) {
+            auth_record_result(AUTH_CH_DELETE, req->client_ip, false, provided[0] != '\0');
+            audit_log(cfg, req->client_ip, "DELETE", vpath, "密码错误");
             send_json_err(client, 403, "删除密码错误或未提供，拒绝删除");
             return;
         }
+        auth_record_result(AUTH_CH_DELETE, req->client_ip, true, true);
         /* Password correct: deletion allowed regardless of allow_* switches. */
     } else if (info.is_dir ? !cfg->allow_mkdir : !cfg->allow_delete) {
         send_json_err(client, 403, info.is_dir
@@ -322,6 +342,7 @@ static void handle_api_delete(server_config_t *cfg, sock_t client, const http_re
         send_json_err(client, 500, "删除失败（若为文件夹，需先清空内部文件）");
         return;
     }
+    audit_log(cfg, req->client_ip, "DELETE", vpath, "OK");
     send_json_ok(client);
 }
 
@@ -561,6 +582,11 @@ static void handle_api_download_zip(server_config_t *cfg, sock_t client, http_re
             free(buf);
         }
     }
+    {
+        char detail[64];
+        snprintf(detail, sizeof(detail), "%zu项", n);
+        audit_log(cfg, req->client_ip, "ZIP", detail, "OK");
+    }
     sb_free(&headers);
     fclose(archive);
 }
@@ -578,6 +604,11 @@ static void handle_api_power(server_config_t *cfg, sock_t client, const http_req
     /* Power password: when configured, shutdown and restart both require it
      * (header preferred, query fallback). */
     if (cfg->power_password[0] != '\0') {
+        long retry_after = 0;
+        if (auth_is_blocked(AUTH_CH_POWER, req->client_ip, &retry_after)) {
+            auth_send_blocked(client, retry_after, "关机");
+            return;
+        }
         char provided[256] = {0};
         if (req->power_pass_header[0] != '\0') {
             snprintf(provided, sizeof(provided), "%s", req->power_pass_header);
@@ -585,9 +616,12 @@ static void handle_api_power(server_config_t *cfg, sock_t client, const http_req
             query_get_param(req->query, "powerpass", provided, sizeof(provided));
         }
         if (!auth_check_power_password(cfg, provided)) {
+            auth_record_result(AUTH_CH_POWER, req->client_ip, false, provided[0] != '\0');
+            audit_log(cfg, req->client_ip, "POWER", "密码验证", "密码错误");
             send_json_err(client, 403, "关机密码错误或未提供，拒绝执行");
             return;
         }
+        auth_record_result(AUTH_CH_POWER, req->client_ip, true, true);
     }
     char action[32] = {0};
     if (query_get_param(req->query, "action", action, sizeof(action)) != 0) {
@@ -605,6 +639,7 @@ static void handle_api_power(server_config_t *cfg, sock_t client, const http_req
         send_json_err(client, 500, "无法执行电源操作，请检查系统权限");
         return;
     }
+    audit_log(cfg, req->client_ip, "POWER", restart ? "restart" : "shutdown", "OK");
     send_json_ok(client);
 }
 
@@ -634,6 +669,11 @@ static void handle_api_mounts(server_config_t *cfg, sock_t client, const http_re
             return;
         }
         config_save(cfg);
+        {
+            char detail[1024];
+            snprintf(detail, sizeof(detail), "add %s => %s", name, dpath);
+            audit_log(cfg, req->client_ip, "MOUNT", detail, "OK");
+        }
         send_json_ok(client);
     } else if (strcmp(action, "remove") == 0) {
         if (config_remove_mount(cfg, name) != 0) {
@@ -641,6 +681,11 @@ static void handle_api_mounts(server_config_t *cfg, sock_t client, const http_re
             return;
         }
         config_save(cfg);
+        {
+            char detail[256];
+            snprintf(detail, sizeof(detail), "remove %s", name);
+            audit_log(cfg, req->client_ip, "MOUNT", detail, "OK");
+        }
         send_json_ok(client);
     } else {
         send_json_err(client, 400, "未知操作");
@@ -651,20 +696,24 @@ void handle_http_request(server_config_t *cfg, sock_t client, http_request_t *re
                          const char *peer_ip) {
     char client_ip[128] = {0};
     auth_get_client_ip(req, peer_ip, client_ip, sizeof(client_ip));
+    snprintf(req->client_ip, sizeof(req->client_ip), "%s", client_ip);
 
     long retry_after = 0;
-    if (auth_is_blocked(client_ip, &retry_after)) {
-        auth_send_blocked(client, retry_after);
+    if (auth_is_blocked(AUTH_CH_LOGIN, client_ip, &retry_after)) {
+        auth_send_blocked(client, retry_after, "登录");
         return;
     }
 
     if (!auth_check_request(cfg, req)) {
         bool had_credentials = (req->auth_header[0] != '\0' && cfg->password[0] != '\0');
-        auth_record_result(client_ip, false, had_credentials);
+        auth_record_result(AUTH_CH_LOGIN, client_ip, false, had_credentials);
+        if (had_credentials) {
+            audit_log(cfg, client_ip, "AUTH", "登录密码错误", "DENIED");
+        }
         auth_send_challenge(client);
         return;
     }
-    auth_record_result(client_ip, true, true);
+    auth_record_result(AUTH_CH_LOGIN, client_ip, true, true);
 
     /* API Routes */
     if (strcmp(req->method, "POST") == 0) {

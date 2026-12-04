@@ -6,6 +6,7 @@ SRCS := src/platform.c \
         src/config.c \
         src/path_guard.c \
         src/http.c \
+        src/audit.c \
         src/auth.c \
         src/search.c \
         src/render.c \
