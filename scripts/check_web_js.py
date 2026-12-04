@@ -20,6 +20,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -75,16 +76,32 @@ def main() -> int:
         [str(binary), "-c", str(cfg)],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
+        cwd=str(ROOT),
     )
     problems: list[str] = []
     auth = "Basic " + base64.b64encode(b"admin:pw").decode()
     try:
-        for _ in range(50):
+        # Probe with credentials: an unauthenticated request answers 401,
+        # which means the server is up but is not a usable readiness signal.
+        ready = False
+        for _ in range(100):
+            if proc.poll() is not None:
+                print("::error::服务进程提前退出，无法检查页面")
+                return 1
             try:
-                urllib.request.urlopen(f"http://127.0.0.1:{PORT}/", timeout=1)
+                probe = urllib.request.Request(f"http://127.0.0.1:{PORT}/")
+                probe.add_header("Authorization", auth)
+                urllib.request.urlopen(probe, timeout=1)
+                ready = True
+                break
+            except urllib.error.HTTPError:
+                ready = True   # 401/403 说明端口已经在服务
                 break
             except Exception:
                 time.sleep(0.1)
+        if not ready:
+            print("::error::等待服务就绪超时")
+            return 1
         for page in PAGES:
             try:
                 req = urllib.request.Request(f"http://127.0.0.1:{PORT}{page}")
