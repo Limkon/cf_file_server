@@ -462,7 +462,10 @@ int render_directory_html(server_config_t *cfg, const resolved_path_t *dir_res, 
         "  const j = await r.json();\n"
         "  if(!j.ok){ alert(j.error||'删除失败（文件夹需为空才能删除）'); return; }\n"
         "  location.reload();\n"
-        "}\n"
+        "}\n");
+    /* Split into two calls: a single concatenated literal must stay below the
+     * 4095-char ISO C minimum (-Wpedantic -Werror in CI). */
+    sb_append_str(out,
         "function openPreview(el){\n"
         "  const url = el.getAttribute('data-url');\n"
         "  const mime = el.getAttribute('data-mime')||'';\n"
