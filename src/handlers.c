@@ -4,6 +4,7 @@
 #include "path_guard.h"
 #include "render.h"
 #include "search.h"
+#include "share.h"
 #include "trash.h"
 #include "util.h"
 #include "zip_archive.h"
@@ -159,6 +160,180 @@ static void handle_directory_download(sock_t client, const resolved_path_t *res)
     fclose(archive);
 }
 
+/* Copy a file or directory tree (fs_rename_utf8 only moves, so copies need
+ * a recursive walk). Symlinks are skipped so a copy can never escape the
+ * mount through a link to the outside. */
+static int copy_recursive(const char *src, const char *dst) {
+    fs_info_t st;
+    if (fs_stat_utf8(src, &st) != 0 || !st.exists) return -1;
+    if (!st.is_dir) {
+        FILE *in = fs_fopen_utf8(src, "rb");
+        if (!in) return -1;
+        FILE *out = fs_fopen_utf8(dst, "wb");
+        if (!out) { fclose(in); return -1; }
+        int rc = 0;
+        unsigned char *buf = (unsigned char *)malloc(65536);
+        if (!buf) { fclose(in); fclose(out); return -1; }
+        size_t got;
+        while ((got = fread(buf, 1, 65536, in)) > 0) {
+            if (fwrite(buf, 1, got, out) != got) { rc = -1; break; }
+        }
+        if (ferror(in)) rc = -1;
+        free(buf);
+        fclose(in);
+        if (fclose(out) != 0) rc = -1;
+        return rc;
+    }
+    if (fs_mkdir_utf8(dst) != 0) return -1;
+    fs_dir_t *dp = fs_opendir_utf8(src);
+    if (!dp) return -1;
+    int rc = 0;
+    fs_dirent_t ent;
+    while (fs_readdir_utf8(dp, &ent) > 0) {
+        if (strcmp(ent.name, ".") == 0 || strcmp(ent.name, "..") == 0) continue;
+        if (strcmp(ent.name, CFFS_TRASH_DIR_NAME) == 0) continue; /* never copy the recycle bin */
+        char child_src[CFFS_MAX_PATH], child_dst[CFFS_MAX_PATH];
+        int n1 = snprintf(child_src, sizeof(child_src), "%s%s%s", src,
+                          src[strlen(src) - 1] == PATH_SEP_CHAR ? "" : PATH_SEP_STR, ent.name);
+        int n2 = snprintf(child_dst, sizeof(child_dst), "%s%s%s", dst,
+                          dst[strlen(dst) - 1] == PATH_SEP_CHAR ? "" : PATH_SEP_STR, ent.name);
+        if (n1 < 0 || (size_t)n1 >= sizeof(child_src) ||
+            n2 < 0 || (size_t)n2 >= sizeof(child_dst)) { rc = -1; continue; }
+        if (copy_recursive(child_src, child_dst) != 0) rc = -1;
+    }
+    fs_closedir_utf8(dp);
+    return rc;
+}
+
+/* POST /api/fileop?action=rename|move|copy&path=<src>[&name=<new name>]
+ *                   [&dest=<target dir virtual path>]
+ * rename/move require the create+delete bits for the item kind because they
+ * remove the original entry; copy only needs the create bit of the target. */
+static void handle_api_fileop(server_config_t *cfg, sock_t client, const http_request_t *req) {
+    char action[16] = {0}, vpath[CFFS_MAX_PATH] = {0};
+    if (query_get_param(req->query, "action", action, sizeof(action)) != 0 ||
+        query_get_param(req->query, "path", vpath, sizeof(vpath)) != 0) {
+        send_json_err(client, 400, "参数不完整");
+        return;
+    }
+    bool is_move = (strcmp(action, "move") == 0);
+    bool is_copy = (strcmp(action, "copy") == 0);
+    bool is_rename = (strcmp(action, "rename") == 0);
+    if (!is_move && !is_copy && !is_rename) {
+        send_json_err(client, 400, "未知操作");
+        return;
+    }
+
+    resolved_path_t src_res;
+    if (path_guard_resolve(cfg, vpath, &src_res) != 0 || src_res.is_virtual_root || src_res.is_mount_root) {
+        send_json_err(client, 403, "不允许操作挂载根目录");
+        return;
+    }
+    fs_info_t src_st;
+    if (fs_stat_utf8(src_res.real_path, &src_st) != 0 || !src_st.exists) {
+        send_json_err(client, 404, "源文件或目录不存在");
+        return;
+    }
+
+    /* Removing the original entry needs the same rights as deleting it. */
+    if ((is_move || is_rename) &&
+        (src_st.is_dir ? !(req->acct_perms & ACCT_P_MKDIR) : !(req->acct_perms & ACCT_P_DELETE))) {
+        send_json_err(client, 403, "当前账号没有移动/重命名权限");
+        return;
+    }
+
+    char name[CFFS_MAX_NAME] = {0};
+    if (is_rename || is_copy) {
+        if (query_get_param(req->query, "name", name, sizeof(name)) != 0 || name[0] == '\0') {
+            send_json_err(client, 400, "缺少 name 参数");
+            return;
+        }
+    } else {
+        /* Moving keeps the original name unless the caller renames on the way. */
+        query_get_param(req->query, "name", name, sizeof(name));
+        if (name[0] == '\0') {
+            const char *leaf = strrchr(src_res.clean_vpath, '/');
+            snprintf(name, sizeof(name), "%s", leaf ? leaf + 1 : "");
+        }
+    }
+    if (name[0] == '\0' || !is_valid_single_name(name) ||
+        strcmp(name, CFFS_TRASH_DIR_NAME) == 0) {
+        send_json_err(client, 400, "名称不合法");
+        return;
+    }
+
+    /* Destination directory: the target folder for move/copy, the parent for rename. */
+    char dest_vpath[CFFS_MAX_PATH];
+    if (is_move || is_copy) {
+        if (query_get_param(req->query, "dest", dest_vpath, sizeof(dest_vpath)) != 0) {
+            send_json_err(client, 400, "缺少 dest 参数");
+            return;
+        }
+    } else {
+        snprintf(dest_vpath, sizeof(dest_vpath), "%s", src_res.clean_vpath);
+        char *slash = strrchr(dest_vpath, '/');
+        if (!slash || slash == dest_vpath) {
+            send_json_err(client, 403, "不允许重命名挂载根目录");
+            return;
+        }
+        *slash = '\0';
+    }
+
+    resolved_path_t dest_res;
+    if (path_guard_resolve(cfg, dest_vpath, &dest_res) != 0 || dest_res.is_virtual_root) {
+        send_json_err(client, 404, "目标目录不存在");
+        return;
+    }
+    fs_info_t dest_st;
+    if (fs_stat_utf8(dest_res.real_path, &dest_st) != 0 || !dest_st.is_dir) {
+        send_json_err(client, 404, "目标目录不存在");
+        return;
+    }
+    if ((is_move || is_copy) && !(req->acct_perms & ACCT_P_MKDIR)) {
+        send_json_err(client, 403, "当前账号没有在目标目录新建内容的权限");
+        return;
+    }
+
+    char target_real[CFFS_MAX_PATH];
+    if (path_guard_join_child(cfg, &dest_res, name, target_real, sizeof(target_real)) != 0) {
+        send_json_err(client, 400, "目标路径不合法");
+        return;
+    }
+    if (strcmp(target_real, src_res.real_path) == 0) {
+        send_json_ok(client); /* No-op rename to the same name. */
+        return;
+    }
+    fs_info_t exist;
+    if (fs_stat_utf8(target_real, &exist) == 0 && exist.exists) {
+        send_json_err(client, 409, "目标位置已存在同名文件或目录");
+        return;
+    }
+    /* Refuse to move/copy a directory into itself or a descendant. */
+    if (src_st.is_dir) {
+        size_t slen = strlen(src_res.real_path);
+        if (strncmp(target_real, src_res.real_path, slen) == 0 &&
+            target_real[slen] == PATH_SEP_CHAR) {
+            send_json_err(client, 400, "不能把文件夹移动到它自己的子目录里");
+            return;
+        }
+    }
+
+    int rc = is_copy ? copy_recursive(src_res.real_path, target_real)
+                     : fs_rename_utf8(src_res.real_path, target_real);
+    if (rc != 0) {
+        send_json_err(client, 500, is_copy
+            ? "复制失败（请检查磁盘空间或权限）"
+            : "移动失败（跨磁盘请改用复制，或目标被其他程序占用）");
+        return;
+    }
+
+    char detail[CFFS_MAX_PATH * 2 + 8];
+    snprintf(detail, sizeof(detail), "%s -> %s/%s", src_res.clean_vpath, dest_vpath, name);
+    audit_log(cfg, req->client_ip, req->auth_user,
+              is_copy ? "COPY" : (is_move ? "MOVE" : "RENAME"), detail, "OK");
+    send_json_ok(client);
+}
+
 static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_t *req) {
     if (!cfg->allow_upload) {
         send_json_err(client, 403, "当前配置已禁用上传功能");
@@ -195,10 +370,105 @@ static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_
         return;
     }
 
+    /* Folder uploads send "sub/dir/file.ext" as the name: create each level. */
+    if (strchr(fname, '/') || strchr(fname, '\\')) {
+        resolved_path_t walk = dir_res;
+        char seg_buf[CFFS_MAX_NAME];
+        snprintf(seg_buf, sizeof(seg_buf), "%s", fname);
+        char *save = NULL;
+        char *seg = str_next_tok(seg_buf, "/\\", &save);
+        bool bad = false;
+        while (seg) {
+            char *next = str_next_tok(NULL, "/\\", &save);
+            if (!next) {
+                /* Last segment is the file name itself. */
+                snprintf(fname, sizeof(fname), "%s", seg);
+                break;
+            }
+            if (seg[0] == '\0' || strcmp(seg, ".") == 0 || strcmp(seg, "..") == 0) {
+                bad = true;
+                break;
+            }
+            char child_real[CFFS_MAX_PATH];
+            if (path_guard_join_child(cfg, &walk, seg, child_real, sizeof(child_real)) != 0) {
+                bad = true;
+                break;
+            }
+            fs_info_t cst;
+            if (fs_stat_utf8(child_real, &cst) != 0 || !cst.exists) {
+                if (fs_mkdir_utf8(child_real) != 0) {
+                    bad = true;
+                    break;
+                }
+                if (fs_stat_utf8(child_real, &cst) != 0 || !cst.exists) {
+                    bad = true;
+                    break;
+                }
+            }
+            if (!cst.is_dir) {
+                bad = true;
+                break;
+            }
+            memcpy(walk.real_path, child_real, sizeof(walk.real_path));
+            walk.real_path[sizeof(walk.real_path) - 1] = '\0';
+            {
+                char joined[CFFS_MAX_PATH];
+                int jn = snprintf(joined, sizeof(joined), "%s/%s", walk.clean_vpath, seg);
+                if (jn < 0 || (size_t)jn >= sizeof(joined)) {
+                    bad = true;
+                    break;
+                }
+                memcpy(walk.clean_vpath, joined, sizeof(walk.clean_vpath));
+            }
+            seg = next;
+        }
+        if (bad) {
+            send_json_err(client, 400, "上传路径包含非法目录名");
+            return;
+        }
+        dir_res = walk;
+    }
+
     char target_real[CFFS_MAX_PATH];
     if (path_guard_join_child(cfg, &dir_res, fname, target_real, sizeof(target_real)) != 0) {
         send_json_err(client, 400, "文件名包含非法字符");
         return;
+    }
+
+    /* offset=0 starts a new file. "overwrite=0" keeps existing files intact by
+     * picking "name (1).ext" instead, which lets folder uploads merge safely. */
+    char ovw[16] = {0};
+    bool allow_overwrite = !(query_get_param(req->query, "overwrite", ovw, sizeof(ovw)) == 0 &&
+                             strcmp(ovw, "0") == 0);
+    if (offset == 0 && !allow_overwrite) {
+        fs_info_t existing;
+        if (fs_stat_utf8(target_real, &existing) == 0 && existing.exists) {
+            char base[CFFS_MAX_NAME];
+            snprintf(base, sizeof(base), "%s", fname);
+            char *dot = strrchr(base, '.');
+            for (int dup = 1; dup < 10000; dup++) {
+                char cand[CFFS_MAX_NAME];
+                if (dot && dot != base) {
+                    int cl = snprintf(cand, sizeof(cand), "%.*s (%d)%.*s",
+                                      (int)(dot - base), base, dup,
+                                      (int)(sizeof(base) - (size_t)(dot - base) - 1), dot);
+                    if (cl < 0 || (size_t)cl >= sizeof(cand)) break;
+                } else {
+                    int cl = snprintf(cand, sizeof(cand), "%.400s (%d)", base, dup);
+                    if (cl < 0 || (size_t)cl >= sizeof(cand)) break;
+                }
+                char cand_real[CFFS_MAX_PATH];
+                if (path_guard_join_child(cfg, &dir_res, cand, cand_real, sizeof(cand_real)) != 0) {
+                    break;
+                }
+                fs_info_t probe;
+                if (fs_stat_utf8(cand_real, &probe) != 0 || !probe.exists) {
+                    snprintf(fname, sizeof(fname), "%s", cand);
+                    snprintf(target_real, sizeof(target_real), "%s", cand_real);
+                    break;
+                }
+            }
+        }
     }
 
     FILE *fp = NULL;
@@ -786,6 +1056,132 @@ static void handle_api_power(server_config_t *cfg, sock_t client, const http_req
     send_json_ok(client);
 }
 
+/* POST /api/share?action=create&path=<vpath>[&expire_hours=N][&max_downloads=N][&note=...]
+ *              | action=list | action=revoke&token=... | action=revoke_all */
+static void handle_api_share(server_config_t *cfg, sock_t client, const http_request_t *req) {
+    char action[32] = {0};
+    if (query_get_param(req->query, "action", action, sizeof(action)) != 0) {
+        send_json_err(client, 400, "缺少 action 参数");
+        return;
+    }
+
+    if (strcmp(action, "create") == 0) {
+        /* Creating a link makes content reachable without login, so it needs
+         * the same right as sharing it: download for files, create for dirs. */
+        char vpath[CFFS_MAX_PATH] = {0};
+        if (query_get_param(req->query, "path", vpath, sizeof(vpath)) != 0) {
+            send_json_err(client, 400, "缺少 path 参数");
+            return;
+        }
+        resolved_path_t res;
+        if (path_guard_resolve(cfg, vpath, &res) != 0 || res.is_virtual_root) {
+            send_json_err(client, 403, "目标路径无效");
+            return;
+        }
+        fs_info_t st;
+        if (fs_stat_utf8(res.real_path, &st) != 0 || !st.exists) {
+            send_json_err(client, 404, "目标不存在");
+            return;
+        }
+        bool ok_perm = st.is_dir ? (req->acct_perms & ACCT_P_MKDIR) != 0
+                                 : (req->acct_perms & ACCT_P_DOWNLOAD) != 0;
+        if (!ok_perm) {
+            send_json_err(client, 403, "当前账号没有创建分享链接的权限");
+            return;
+        }
+        char exp_s[32] = {0}, max_s[32] = {0}, note[128] = {0};
+        int64_t expire_hours = 0;
+        int64_t max_downloads = -1;
+        if (query_get_param(req->query, "expire_hours", exp_s, sizeof(exp_s)) == 0) {
+            expire_hours = (int64_t)strtoll(exp_s, NULL, 10);
+            if (expire_hours < 0 || expire_hours > 24 * 365 * 10) expire_hours = 0;
+        }
+        if (query_get_param(req->query, "max_downloads", max_s, sizeof(max_s)) == 0) {
+            max_downloads = (int64_t)strtoll(max_s, NULL, 10);
+            if (max_downloads <= 0) max_downloads = -1;
+        }
+        query_get_param(req->query, "note", note, sizeof(note));
+
+        char token[CFFS_SHARE_TOKEN_LEN + 1] = {0};
+        int rc = share_create(cfg, vpath, req->auth_user, expire_hours,
+                              max_downloads, note, token, sizeof(token));
+        if (rc == -2) {
+            send_json_err(client, 507, "分享链接数量已达上限，请先撤销旧链接");
+            return;
+        }
+        if (rc != 0) {
+            send_json_err(client, 500, "创建分享链接失败");
+            return;
+        }
+        audit_log(cfg, req->client_ip, req->auth_user, "SHARE", vpath, "OK");
+        strbuf_t sb;
+        sb_init(&sb, 256);
+        sb_append_str(&sb, "{\"ok\":true,\"token\":\"");
+        sb_append_json_escaped(&sb, token);
+        sb_append_str(&sb, "\",\"url\":\"/s/");
+        sb_append_json_escaped(&sb, token);
+        sb_append_str(&sb, "\"}");
+        http_send_json(client, 200, sb.data);
+        sb_free(&sb);
+        return;
+    }
+
+    if (strcmp(action, "list") == 0) {
+        share_entry_t *arr = NULL;
+        int count = 0;
+        if (share_list(cfg, &arr, &count) != 0) {
+            send_json_err(client, 500, "读取分享列表失败");
+            return;
+        }
+        strbuf_t sb;
+        sb_init(&sb, 1024);
+        sb_append_str(&sb, "{\"ok\":true,\"items\":[");
+        for (int i = 0; i < count; i++) {
+            if (i > 0) sb_append_str(&sb, ",");
+            sb_append_str(&sb, "{\"token\":\"");
+            sb_append_json_escaped(&sb, arr[i].token);
+            sb_append_str(&sb, "\",\"path\":\"");
+            sb_append_json_escaped(&sb, arr[i].vpath);
+            sb_append_str(&sb, "\",\"note\":\"");
+            sb_append_json_escaped(&sb, arr[i].note);
+            sb_append_str(&sb, "\",\"is_dir\":");
+            sb_append_str(&sb, arr[i].is_dir ? "true" : "false");
+            sb_appendf(&sb, ",\"created\":%lld,\"expire\":%lld,\"max\":%lld,\"downloads\":%lld}",
+                       (long long)arr[i].created_at, (long long)arr[i].expire_at,
+                       (long long)arr[i].max_downloads, (long long)arr[i].downloads);
+        }
+        sb_append_str(&sb, "]}");
+        http_send_json(client, 200, sb.data);
+        sb_free(&sb);
+        free(arr);
+        return;
+    }
+
+    if (strcmp(action, "revoke") == 0) {
+        char token[CFFS_SHARE_TOKEN_LEN + 1] = {0};
+        if (query_get_param(req->query, "token", token, sizeof(token)) != 0) {
+            send_json_err(client, 400, "缺少 token 参数");
+            return;
+        }
+        if (share_revoke(cfg, token) != 0) {
+            send_json_err(client, 404, "未找到该分享链接");
+            return;
+        }
+        audit_log(cfg, req->client_ip, req->auth_user, "SHARE_REVOKE", token, "OK");
+        send_json_ok(client);
+        return;
+    }
+
+    if (strcmp(action, "revoke_all") == 0) {
+        share_revoke_all(cfg);
+        audit_log(cfg, req->client_ip, req->auth_user, "SHARE_REVOKE", "all", "OK");
+        send_json_ok(client);
+        return;
+    }
+
+    send_json_err(client, 400, "未知操作");
+}
+
 static void handle_api_mounts(server_config_t *cfg, sock_t client, const http_request_t *req) {
     if (!cfg->allow_web_mount) {
         send_json_err(client, 403, "当前配置已锁定在线挂载修改");
@@ -839,11 +1235,154 @@ static void handle_api_mounts(server_config_t *cfg, sock_t client, const http_re
     }
 }
 
+/* A share link path looks like /s/<token> or /s/<token>/<sub>/<path>. */
+static bool parse_share_path(const char *path, char *token, size_t token_sz,
+                             char *sub, size_t sub_sz) {
+    if (token_sz < CFFS_SHARE_TOKEN_LEN + 1 || strncmp(path, "/s/", 3) != 0) return false;
+    const char *p = path + 3;
+    size_t n = 0;
+    while (p[n] && p[n] != '/' && n < CFFS_SHARE_TOKEN_LEN) n++;
+    if (n == 0 || n > CFFS_SHARE_TOKEN_LEN) return false;
+    memcpy(token, p, n);
+    token[n] = '\0';
+    const char *rest = p + n;
+    while (*rest == '/') rest++;
+    snprintf(sub, sub_sz, "%s", rest);
+    return true;
+}
+
+/* Serve /s/... without authentication. Only reads are allowed. */
+static void handle_share_request(server_config_t *cfg, sock_t client, http_request_t *req,
+                                 const char *token, const char *sub, bool is_head) {
+    share_entry_t e;
+    if (!share_get(cfg, token, &e)) {
+        http_send_error(client, 404, "Not Found", "分享链接不存在、已过期或已失效");
+        return;
+    }
+    fs_info_t root_st;
+    if (fs_stat_utf8(e.real_path, &root_st) != 0 || !root_st.exists) {
+        http_send_error(client, 404, "Not Found", "分享的内容已被移动或删除");
+        return;
+    }
+
+    /* Resolve the sub path strictly inside the shared root. */
+    char target_real[CFFS_MAX_PATH];
+    snprintf(target_real, sizeof(target_real), "%s", e.real_path);
+    if (sub[0] != '\0') {
+        if (!e.is_dir) {
+            http_send_error(client, 404, "Not Found", "分享的是单个文件，没有子路径");
+            return;
+        }
+        char vpath[CFFS_MAX_PATH];
+        int n = snprintf(vpath, sizeof(vpath), "%s/%s", e.vpath, sub);
+        if (n < 0 || (size_t)n >= sizeof(vpath)) {
+            http_send_error(client, 400, "Bad Request", "路径过长");
+            return;
+        }
+        resolved_path_t res;
+        if (path_guard_resolve(cfg, vpath, &res) != 0) {
+            http_send_error(client, 403, "Forbidden", "检测到非法路径访问，已拦截");
+            return;
+        }
+        /* Containment check: the resolved path must stay under the share root. */
+        size_t rlen = strlen(e.real_path);
+        if (strncmp(res.real_path, e.real_path, rlen) != 0 ||
+            (res.real_path[rlen] != '\0' && res.real_path[rlen] != PATH_SEP_CHAR)) {
+            http_send_error(client, 403, "Forbidden", "该路径不在分享范围内");
+            return;
+        }
+        snprintf(target_real, sizeof(target_real), "%s", res.real_path);
+    }
+
+    fs_info_t st;
+    if (fs_stat_utf8(target_real, &st) != 0 || !st.exists) {
+        http_send_error(client, 404, "Not Found", "请求的内容不存在");
+        return;
+    }
+
+    char dl[16] = {0};
+    bool want_dl = (query_get_param(req->query, "dl", dl, sizeof(dl)) == 0 && strcmp(dl, "1") == 0);
+    char zq[16] = {0};
+    bool want_zip = (query_get_param(req->query, "download", zq, sizeof(zq)) == 0 &&
+                     strcmp(zq, "zip") == 0);
+
+    if (st.is_dir) {
+        if (!want_zip) {
+            strbuf_t html;
+            render_share_html(cfg, &e, sub, target_real, &html);
+            http_send_html(client, 200, html.data, is_head ? 0 : html.len);
+            sb_free(&html);
+            return;
+        }
+        const char *leaf = strrchr(target_real, PATH_SEP_CHAR);
+        leaf = leaf ? leaf + 1 : e.mount_name;
+        uint64_t archive_size = 0;
+        char err[256] = {0};
+        FILE *archive = zip_archive_directory(target_real, leaf, &archive_size, err, sizeof(err));
+        if (!archive) {
+            http_send_error(client, 500, "Internal Server Error", err[0] ? err : "打包失败");
+            return;
+        }
+        strbuf_t headers;
+        sb_init(&headers, 256);
+        sb_append_str(&headers,
+            "HTTP/1.1 200 OK\r\n"
+            "Content-Type: application/zip\r\n"
+            "Content-Disposition: attachment; filename*=UTF-8''");
+        sb_append_url_encoded_path(&headers, leaf);
+        sb_appendf(&headers,
+            ".zip\r\nContent-Length: %" PRIu64 "\r\n"
+            "Cache-Control: no-store\r\nConnection: close\r\n\r\n",
+            archive_size);
+        if (http_send_all(client, headers.data, headers.len) == 0 && !is_head) {
+            unsigned char *buf = (unsigned char *)malloc(65536);
+            if (buf) {
+                size_t got;
+                while ((got = fread(buf, 1, 65536, archive)) > 0) {
+                    if (http_send_all(client, buf, got) != 0) break;
+                }
+                free(buf);
+            }
+        }
+        sb_free(&headers);
+        fclose(archive);
+        if (!is_head) {
+            /* Directory ZIPs count against the download cap too. */
+            share_count_download(cfg, token);
+            audit_log(cfg, req->client_ip, "share", "SHARE_ZIP", e.vpath, "OK");
+        }
+        return;
+    }
+
+    (void)want_dl;
+    handle_file_stream(client, req, target_real, st.size, is_head);
+    if (!is_head) {
+        share_count_download(cfg, token);
+        audit_log(cfg, req->client_ip, "share", "SHARE_DL", e.vpath, "OK");
+    }
+}
+
 void handle_http_request(server_config_t *cfg, sock_t client, http_request_t *req,
                          const char *peer_ip) {
     char client_ip[128] = {0};
     auth_get_client_ip(req, peer_ip, client_ip, sizeof(client_ip));
     snprintf(req->client_ip, sizeof(req->client_ip), "%s", client_ip);
+
+    /* Public share links bypass login entirely (read-only). */
+    {
+        char share_token[CFFS_SHARE_TOKEN_LEN + 1] = {0};
+        char share_sub[CFFS_MAX_PATH] = {0};
+        if (parse_share_path(req->path, share_token, sizeof(share_token),
+                             share_sub, sizeof(share_sub))) {
+            bool is_head = (strcmp(req->method, "HEAD") == 0);
+            if (strcmp(req->method, "GET") != 0 && !is_head) {
+                http_send_error(client, 405, "Method Not Allowed", "分享链接只支持浏览和下载");
+                return;
+            }
+            handle_share_request(cfg, client, req, share_token, share_sub, is_head);
+            return;
+        }
+    }
 
     long retry_after = 0;
     if (auth_is_blocked(AUTH_CH_LOGIN, client_ip, &retry_after)) {
@@ -896,6 +1435,14 @@ void handle_http_request(server_config_t *cfg, sock_t client, http_request_t *re
             handle_api_download_zip(cfg, client, req);
             return;
         }
+        if (strcmp(req->path, "/api/share") == 0) {
+            handle_api_share(cfg, client, req);
+            return;
+        }
+        if (strcmp(req->path, "/api/fileop") == 0) {
+            handle_api_fileop(cfg, client, req);
+            return;
+        }
         if (strcmp(req->path, "/api/trash") == 0) {
             handle_api_trash(cfg, client, req);
             return;
@@ -927,6 +1474,13 @@ void handle_http_request(server_config_t *cfg, sock_t client, http_request_t *re
     }
     if (strcmp(req->path, "/search") == 0) {
         handle_search_page(cfg, client, req, is_head);
+        return;
+    }
+    if (strcmp(req->path, "/shares") == 0) {
+        strbuf_t html;
+        render_shares_page(cfg, req, &html);
+        http_send_html(client, 200, html.data, is_head ? 0 : html.len);
+        sb_free(&html);
         return;
     }
     if (strcmp(req->path, "/trash") == 0) {
