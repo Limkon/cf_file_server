@@ -722,9 +722,9 @@ static void group_box(const wchar_t *text, int x, int y, int w, int h) {
  *   LABEL_X/W   - section captions and field labels
  *   FIELD_X     - first input control
  *   FIELD_W     - single full-width input
- *   ROW         - vertical pitch inside a section (24px control + 8px gap)
+ *   ROW         - vertical pitch inside a section (22px control + 4px gap)
  *   SEC_GAP     - gap between two section frames
- * Window client area is 560 x 812 (see main window creation below). */
+ * The client area is derived from these (UI_CLIENT_W/H), never hard-coded. */
 #define UI_MARGIN      16
 #define UI_LABEL_X     UI_MARGIN
 #define UI_LABEL_W     78
@@ -745,9 +745,6 @@ static void group_box(const wchar_t *text, int x, int y, int w, int h) {
  * UI_MARGIN-8 .. UI_RIGHT+8, so add a matching right margin. */
 #define UI_CLIENT_W    (UI_RIGHT + 8 + UI_MARGIN)  /* 498 */
 #define UI_CLIENT_H    716
-#define UI_H           24
-#define UI_ROW         32
-#define UI_SEC_GAP     14
 
 static void create_controls(void) {
     /* Every frame advances y by its own computed height, so adding a row can
