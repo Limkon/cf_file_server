@@ -141,8 +141,8 @@ static int patch_local_header(zip_ctx_t *ctx, zip_entry_t *entry) {
     return 0;
 }
 
-static int archive_item(zip_ctx_t *ctx, const char *real_path, const char *zip_name,
-                        bool is_dir, int64_t mtime) {
+static int archive_item(zip_ctx_t *ctx, const char *root, const char *real_path,
+                        const char *zip_name, bool is_dir, int64_t mtime) {
     zip_entry_t *entry;
     if (add_entry_meta(ctx, zip_name, is_dir, mtime, &entry) != 0 || write_local_header(ctx, entry) != 0) {
         snprintf(ctx->error, sizeof(ctx->error), "无法创建 ZIP 条目");
@@ -201,7 +201,7 @@ static int archive_item(zip_ctx_t *ctx, const char *real_path, const char *zip_n
             }
             char canonical_child[CFFS_MAX_PATH];
             if (fs_canonicalize_utf8(child_real, canonical_child, sizeof(canonical_child)) != 0 ||
-                !path_is_within_root(ctx->root, canonical_child)) {
+                !path_is_within_root(root, canonical_child)) {
                 continue; /* Do not follow links or junctions outside the shared root. */
             }
             if (child.is_dir) {
@@ -209,7 +209,7 @@ static int archive_item(zip_ctx_t *ctx, const char *real_path, const char *zip_n
                 if (len + 1 >= sizeof(child_zip)) { fs_closedir_utf8(dir); return -1; }
                 child_zip[len] = '/'; child_zip[len + 1] = '\0';
             }
-            if (archive_item(ctx, canonical_child, child_zip, child.is_dir, child.mtime) != 0) {
+            if (archive_item(ctx, root, canonical_child, child_zip, child.is_dir, child.mtime) != 0) {
                 fs_closedir_utf8(dir);
                 return -1;
             }
@@ -269,7 +269,47 @@ FILE *zip_archive_directory(const char *real_path, const char *root_name,
     int rc = (n > 1 && (size_t)n < sizeof(zip_root) &&
               fs_canonicalize_utf8(real_path, ctx.root, sizeof(ctx.root)) == 0 &&
               fs_stat_utf8(ctx.root, &root_info) == 0 && root_info.is_dir)
-                 ? archive_item(&ctx, ctx.root, zip_root, true, root_info.mtime) : -1;
+                 ? archive_item(&ctx, ctx.root, ctx.root, zip_root, true, root_info.mtime) : -1;
+    if (rc == 0) rc = write_central_directory(&ctx);
+    uint64_t size = out_pos(ctx.out);
+    if (rc != 0 || size == UINT64_MAX || fs_fseek64(ctx.out, 0, SEEK_SET) != 0) {
+        if (err) snprintf(err, err_size, "%s", ctx.error[0] ? ctx.error : "创建 ZIP 文件失败");
+        fclose(ctx.out);
+        ctx.out = NULL;
+    } else {
+        *archive_size = size;
+    }
+    for (size_t i = 0; i < ctx.count; i++) free(ctx.entries[i].name);
+    free(ctx.entries);
+    return ctx.out;
+}
+
+FILE *zip_archive_selection(const char **real_paths, const char **zip_names,
+                            const bool *is_dir, const int64_t *mtimes, size_t n,
+                            uint64_t *archive_size, char *err, size_t err_size) {
+    if (!real_paths || !zip_names || !is_dir || !mtimes || n == 0 || !archive_size) {
+        if (err) snprintf(err, err_size, "所选条目为空");
+        return NULL;
+    }
+    zip_ctx_t ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    init_crc_table(&ctx);
+    ctx.out = tmpfile();
+    if (!ctx.out) {
+        if (err) snprintf(err, err_size, "无法创建临时 ZIP 文件");
+        return NULL;
+    }
+    int rc = 0;
+    for (size_t i = 0; i < n && rc == 0; i++) {
+        char canon_root[CFFS_MAX_PATH];
+        if (!real_paths[i] || !zip_names[i] || zip_names[i][0] == '\0' ||
+            fs_canonicalize_utf8(real_paths[i], canon_root, sizeof(canon_root)) != 0) {
+            snprintf(ctx.error, sizeof(ctx.error), "所选路径无效，已跳过剩余条目");
+            rc = -1;
+            break;
+        }
+        rc = archive_item(&ctx, canon_root, canon_root, zip_names[i], is_dir[i], mtimes[i]);
+    }
     if (rc == 0) rc = write_central_directory(&ctx);
     uint64_t size = out_pos(ctx.out);
     if (rc != 0 || size == UINT64_MAX || fs_fseek64(ctx.out, 0, SEEK_SET) != 0) {

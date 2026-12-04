@@ -409,6 +409,162 @@ static void handle_search_page(server_config_t *cfg, sock_t client, const http_r
     sb_free(&html);
 }
 
+#define CFFS_ZIPSEL_MAX_ITEMS 200
+#define CFFS_ZIPSEL_MAX_BODY 65536
+
+/* POST /api/download-zip: body is UTF-8 text, one URL-encoded virtual path
+ * per line. Packs the selection into a single ZIP archive. */
+static void handle_api_download_zip(server_config_t *cfg, sock_t client, http_request_t *req) {
+    if (!cfg->allow_download) {
+        send_json_err(client, 403, "当前配置已禁用下载功能");
+        return;
+    }
+    if (req->content_length == 0 || req->content_length > CFFS_ZIPSEL_MAX_BODY) {
+        send_json_err(client, 400, "请求体为空或过大（单次最多选择 200 项）");
+        return;
+    }
+
+    size_t body_len = (size_t)req->content_length;
+    char *body = (char *)malloc(body_len + 1);
+    if (!body) {
+        send_json_err(client, 500, "内存分配失败");
+        return;
+    }
+    if (http_read_body_exact(client, req, body, body_len + 1) < 0) {
+        free(body);
+        send_json_err(client, 400, "请求体读取失败");
+        return;
+    }
+
+    /* Resolve each line through the path guard (heap: ~420KB, too big for stack). */
+    typedef struct {
+        char real_path[CFFS_MAX_PATH];
+        char zip_name[CFFS_MAX_NAME + 32];
+        bool is_dir;
+        int64_t mtime;
+    } zipsel_item_t;
+    zipsel_item_t *items = (zipsel_item_t *)calloc(CFFS_ZIPSEL_MAX_ITEMS, sizeof(zipsel_item_t));
+    if (!items) {
+        free(body);
+        send_json_err(client, 500, "内存分配失败");
+        return;
+    }
+    size_t n = 0;
+    bool truncated = false;
+
+    char *saveptr = NULL;
+    char *line = str_next_tok(body, "\r\n", &saveptr);
+    while (line) {
+        char vpath[CFFS_MAX_PATH];
+        if (line[0] != '\0' && url_decode(line, vpath, sizeof(vpath)) == 0) {
+            if (n >= CFFS_ZIPSEL_MAX_ITEMS) {
+                truncated = true;
+                break;
+            }
+            resolved_path_t res;
+            fs_info_t st;
+            if (path_guard_resolve(cfg, vpath, &res) == 0 && !res.is_virtual_root &&
+                fs_stat_utf8(res.real_path, &st) == 0 && st.exists) {
+                const char *leaf = strrchr(res.clean_vpath, '/');
+                leaf = (leaf && leaf[1]) ? (leaf + 1) : res.mount_name;
+                /* De-duplicate leaf names so entries from different mounts
+                 * never collide inside the archive. */
+                char base[CFFS_MAX_NAME];
+                snprintf(base, sizeof(base), "%s", leaf);
+                for (int dup = 1; ; dup++) {
+                    bool clash = false;
+                    char cand[CFFS_MAX_NAME + 32];
+                    if (dup == 1) {
+                        snprintf(cand, sizeof(cand), "%s%s", base, st.is_dir ? "/" : "");
+                    } else if (st.is_dir) {
+                        snprintf(cand, sizeof(cand), "%s (%d)/", base, dup);
+                    } else {
+                        const char *dot = strrchr(base, '.');
+                        if (dot && dot != base) {
+                            snprintf(cand, sizeof(cand), "%.*s (%d)%s",
+                                     (int)(dot - base), base, dup, dot);
+                        } else {
+                            snprintf(cand, sizeof(cand), "%s (%d)", base, dup);
+                        }
+                    }
+                    for (size_t k = 0; k < n; k++) {
+                        if (strcmp(items[k].zip_name, cand) == 0) { clash = true; break; }
+                    }
+                    if (!clash) {
+                        snprintf(items[n].zip_name, sizeof(items[n].zip_name), "%s", cand);
+                        break;
+                    }
+                }
+                snprintf(items[n].real_path, sizeof(items[n].real_path), "%s", res.real_path);
+                items[n].is_dir = st.is_dir;
+                items[n].mtime = st.mtime;
+                n++;
+            }
+        }
+        line = str_next_tok(NULL, "\r\n", &saveptr);
+    }
+    free(body);
+
+    if (n == 0) {
+        free(items);
+        send_json_err(client, 400, "所选文件均不存在或无效");
+        return;
+    }
+    (void)truncated;
+
+    const char **rp = (const char **)malloc(n * sizeof(char *));
+    const char **zn = (const char **)malloc(n * sizeof(char *));
+    bool *dirs = (bool *)malloc(n * sizeof(bool));
+    int64_t *mts = (int64_t *)malloc(n * sizeof(int64_t));
+    if (!rp || !zn || !dirs || !mts) {
+        free(rp); free(zn); free(dirs); free(mts); free(items);
+        send_json_err(client, 500, "内存分配失败");
+        return;
+    }
+    for (size_t i = 0; i < n; i++) {
+        rp[i] = items[i].real_path;
+        zn[i] = items[i].zip_name;
+        dirs[i] = items[i].is_dir;
+        mts[i] = items[i].mtime;
+    }
+
+    uint64_t archive_size = 0;
+    char err[256] = {0};
+    FILE *archive = zip_archive_selection(rp, zn, dirs, mts, n,
+                                          &archive_size, err, sizeof(err));
+    free(rp); free(zn); free(dirs); free(mts); free(items);
+    if (!archive) {
+        send_json_err(client, 500, err[0] ? err : "选中文件打包失败");
+        return;
+    }
+
+    const char *zip_label = "选中文件.zip";
+    strbuf_t headers;
+    sb_init(&headers, 256);
+    sb_append_str(&headers,
+        "HTTP/1.1 200 OK\r\n"
+        "Content-Type: application/zip\r\n"
+        "Content-Disposition: attachment; filename*=UTF-8''");
+    sb_append_url_encoded_path(&headers, zip_label);
+    sb_appendf(&headers,
+        "\r\nContent-Length: %" PRIu64 "\r\n"
+        "Cache-Control: no-store\r\nConnection: close\r\n\r\n",
+        archive_size);
+
+    if (http_send_all(client, headers.data, headers.len) == 0) {
+        unsigned char *buf = (unsigned char *)malloc(65536);
+        if (buf) {
+            size_t got;
+            while ((got = fread(buf, 1, 65536, archive)) > 0) {
+                if (http_send_all(client, buf, got) != 0) break;
+            }
+            free(buf);
+        }
+    }
+    sb_free(&headers);
+    fclose(archive);
+}
+
 static void handle_api_power(server_config_t *cfg, sock_t client, const http_request_t *req) {
     if (!cfg->allow_power_control) {
         send_json_err(client, 403, "远程关机和重启功能未启用");
@@ -516,6 +672,10 @@ void handle_http_request(server_config_t *cfg, sock_t client, http_request_t *re
         }
         if (strcmp(req->path, "/api/power") == 0) {
             handle_api_power(cfg, client, req);
+            return;
+        }
+        if (strcmp(req->path, "/api/download-zip") == 0) {
+            handle_api_download_zip(cfg, client, req);
             return;
         }
         send_json_err(client, 404, "未知接口");
