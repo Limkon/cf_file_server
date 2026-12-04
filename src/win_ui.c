@@ -8,6 +8,7 @@
 #include "win_service.h"
 
 #include <commctrl.h>
+#include <commdlg.h>
 #include <shellapi.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -60,6 +61,8 @@
 #define ID_HTTPS_PORT 330
 #define ID_HTTPS_CERT 331
 #define ID_HTTPS_KEY 332
+#define ID_HTTPS_CERT_BROWSE 333
+#define ID_HTTPS_KEY_BROWSE 334
 /* 账号管理独立窗口控件（仅在该窗口内使用） */
 #define ID_ACCT_LIST 401
 #define ID_ACCT_NAME 402
@@ -615,29 +618,32 @@ static void open_accounts_window(void) {
     }
     g_acct_hwnd = CreateWindowExW(0, L"CFFileServerAccounts", L"账号管理 - 文件服务助手",
                                   WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-                                  CW_USEDEFAULT, CW_USEDEFAULT, 465, 430,
+                                  CW_USEDEFAULT, CW_USEDEFAULT, 580, 470,
                                   g_hwnd, NULL, GetModuleHandleW(NULL), NULL);
     if (!g_acct_hwnd) return;
 
-    acct_control(L"LISTBOX", L"", WS_BORDER | LBS_NOTIFY | WS_VSCROLL, 20, 18, 409, 130, ID_ACCT_LIST);
-    acct_label(L"账号名:", 20, 162, 80);
-    acct_control(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL, 105, 158, 315, 24, ID_ACCT_NAME);
-    acct_label(L"密码:", 20, 198, 80);
-    acct_control(L"EDIT", L"", WS_BORDER | ES_PASSWORD | ES_AUTOHSCROLL, 105, 194, 315, 24, ID_ACCT_PASS);
-    acct_label(L"权限:", 20, 234, 80);
-    acct_control(L"BUTTON", L"下载", BS_AUTOCHECKBOX, 105, 230, 55, 24, ID_ACCT_P_DOWNLOAD);
-    acct_control(L"BUTTON", L"上传", BS_AUTOCHECKBOX, 165, 230, 55, 24, ID_ACCT_P_UPLOAD);
-    acct_control(L"BUTTON", L"新建目录", BS_AUTOCHECKBOX, 225, 230, 85, 24, ID_ACCT_P_MKDIR);
-    acct_control(L"BUTTON", L"删除", BS_AUTOCHECKBOX, 315, 230, 55, 24, ID_ACCT_P_DELETE);
-    acct_control(L"BUTTON", L"关机/重启", BS_AUTOCHECKBOX, 105, 258, 95, 24, ID_ACCT_P_POWER);
-    acct_control(L"BUTTON", L"激活该账号", BS_AUTOCHECKBOX, 215, 258, 120, 24, ID_ACCT_ACTIVE);
-    acct_control(L"BUTTON", L"添加 / 更新", BS_DEFPUSHBUTTON, 20, 300, 100, 30, ID_ACCT_SAVE);
-    acct_control(L"BUTTON", L"删除选中", 0, 130, 300, 100, 30, ID_ACCT_DELETE);
-    acct_control(L"BUTTON", L"关闭", 0, 329, 300, 100, 30, ID_ACCT_CLOSE);
+    /* Same grid as the main window: 20px margin, 84px label column, 24px rows. */
+    const int ax = 20, alx = 104, aw = 412;
+    acct_control(L"LISTBOX", L"", WS_BORDER | LBS_NOTIFY | WS_VSCROLL | WS_TABSTOP,
+                 ax, 16, aw, 132, ID_ACCT_LIST);
+    acct_label(L"账号名:", ax, 162, 84);
+    acct_control(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, alx, 158, aw - 104, 24, ID_ACCT_NAME);
+    acct_label(L"密码:", ax, 196, 84);
+    acct_control(L"EDIT", L"", WS_BORDER | ES_PASSWORD | ES_AUTOHSCROLL | WS_TABSTOP, alx, 192, 200, 24, ID_ACCT_PASS);
+    acct_control(L"BUTTON", L"激活该账号", BS_AUTOCHECKBOX, alx + 212, 192, 120, 24, ID_ACCT_ACTIVE);
+    acct_label(L"权限:", ax, 232, 84);
+    acct_control(L"BUTTON", L"下载", BS_AUTOCHECKBOX, alx, 228, 62, 24, ID_ACCT_P_DOWNLOAD);
+    acct_control(L"BUTTON", L"上传", BS_AUTOCHECKBOX, alx + 68, 228, 62, 24, ID_ACCT_P_UPLOAD);
+    acct_control(L"BUTTON", L"新建目录", BS_AUTOCHECKBOX, alx + 136, 228, 96, 24, ID_ACCT_P_MKDIR);
+    acct_control(L"BUTTON", L"删除", BS_AUTOCHECKBOX, alx + 240, 228, 62, 24, ID_ACCT_P_DELETE);
+    acct_control(L"BUTTON", L"关机 / 重启", BS_AUTOCHECKBOX, alx + 308, 228, 110, 24, ID_ACCT_P_POWER);
+    acct_control(L"BUTTON", L"添加 / 更新", BS_DEFPUSHBUTTON, ax, 274, 100, 30, ID_ACCT_SAVE);
+    acct_control(L"BUTTON", L"删除选中", 0, ax + 110, 274, 100, 30, ID_ACCT_DELETE);
+    acct_control(L"BUTTON", L"关闭", 0, ax + 220, 274, 100, 30, ID_ACCT_CLOSE);
     acct_control(L"STATIC",
                  L"浏览/搜索对所有激活账号可用；权限受主界面全局开关进一步限制。\r\n"
                  L"未激活或密码为空的账号无法登录；与主账号同名时主账号优先。",
-                 SS_LEFT | SS_NOPREFIX, 20, 342, 409, 40, 0);
+                 WS_BORDER | SS_LEFT | SS_NOPREFIX, ax, 318, aw, 52, 0);
 
     /* 字体与主窗口保持一致 */
     if (g_app_font) {
@@ -661,52 +667,136 @@ static void label(const wchar_t *text, int x, int y, int w) {
     control(L"STATIC", text, 0, x, y, w, 22, 0);
 }
 
+/* Section frame. Controls placed after it are drawn on top of it because
+ * siblings are created in z-order. */
+static void group_box(const wchar_t *text, int x, int y, int w, int h) {
+    control(L"BUTTON", text, BS_GROUPBOX, x, y, w, h, 0);
+}
+
+/* Uniform layout grid (pixels). Every section uses the same left label
+ * column and row pitch so nothing can drift or overlap:
+ *   MARGIN      - window content margin
+ *   LABEL_X/W   - section captions and field labels
+ *   FIELD_X     - first input control
+ *   FIELD_W     - single full-width input
+ *   ROW         - vertical pitch inside a section (24px control + 8px gap)
+ *   SEC_GAP     - gap between two section frames
+ * Window client area is 560 x 812 (see main window creation below). */
+#define UI_MARGIN      20
+#define UI_LABEL_X     UI_MARGIN
+#define UI_LABEL_W     84
+#define UI_FIELD_X     (UI_LABEL_X + UI_LABEL_W)   /* 104 */
+#define UI_FIELD_W     412                        /* ends at 516 */
+#define UI_RIGHT       (UI_FIELD_X + UI_FIELD_W)   /* 516 */
+#define UI_H           24
+#define UI_ROW         32
+#define UI_SEC_GAP     14
+
 static void create_controls(void) {
-    label(L"监听地址:", 20, 22, 80); control(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL, 105, 18, 145, 24, ID_BIND);
-    label(L"服务端口:", 270, 22, 70); control(L"EDIT", L"", WS_BORDER | ES_NUMBER, 340, 18, 80, 24, ID_PORT);
-    label(L"页面标题:", 20, 58, 80); control(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL, 105, 54, 315, 24, ID_TITLE);
-    label(L"登录账号:", 20, 94, 80); control(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL, 105, 90, 315, 24, ID_USER);
-    label(L"登录密码:", 20, 130, 80); control(L"EDIT", L"", WS_BORDER | ES_PASSWORD | ES_AUTOHSCROLL, 105, 126, 315, 24, ID_PASS);
-    label(L"删除密码:", 20, 166, 80); control(L"EDIT", L"", WS_BORDER | ES_PASSWORD | ES_AUTOHSCROLL, 105, 162, 315, 24, ID_DELPASS);
-    label(L"关机密码:", 20, 202, 80); control(L"EDIT", L"", WS_BORDER | ES_PASSWORD | ES_AUTOHSCROLL, 105, 198, 315, 24, ID_POWERPASS);
+    /* A running cursor keeps sections strictly stacked: each section advances
+     * y by its own height + gap, so no frame can ever overlap the next one. */
+    int y = 10;
+    const int sec_w = UI_RIGHT - UI_MARGIN + 16;
 
-    label(L"功能权限:", 20, 246, 80);
-    control(L"BUTTON", L"上传", BS_AUTOCHECKBOX, 105, 242, 50, 24, ID_UPLOAD);
-    control(L"BUTTON", L"下载", BS_AUTOCHECKBOX, 155, 242, 50, 24, ID_DOWNLOAD);
-    control(L"BUTTON", L"新建/移除目录", BS_AUTOCHECKBOX, 205, 242, 110, 24, ID_MKDIR);
-    control(L"BUTTON", L"删除", BS_AUTOCHECKBOX, 315, 242, 50, 24, ID_DELETE);
-    control(L"BUTTON", L"账号管理", 0, 372, 240, 65, 26, ID_ACCOUNTS);
-    label(L"远程控制:", 20, 282, 80);
-    control(L"BUTTON", L"允许关机 / 重启", BS_AUTOCHECKBOX, 105, 278, 145, 24, ID_POWER);
-    control(L"BUTTON", L"记录操作日志", BS_AUTOCHECKBOX, 260, 278, 130, 24, ID_AUDIT);
-    control(L"BUTTON", L"启用回收站", BS_AUTOCHECKBOX, 105, 306, 130, 24, ID_TRASH);
-    label(L"保留天数:", 240, 310, 70);
-    control(L"EDIT", L"", WS_BORDER | ES_NUMBER | WS_TABSTOP, 310, 306, 55, 24, ID_TRASH_DAYS);
-    control(L"STATIC", L"(0=永久)", SS_LEFT, 368, 310, 60, 22, -1);
-    control(L"BUTTON", L"局域网 HTTPS", BS_AUTOCHECKBOX, 105, 334, 130, 24, ID_HTTPS);
-    label(L"端口:", 240, 338, 35);
-    control(L"EDIT", L"", WS_BORDER | ES_NUMBER | WS_TABSTOP, 275, 334, 55, 24, ID_HTTPS_PORT);
-    control(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, 335, 334, 90, 24, ID_HTTPS_CERT);
-    control(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, 429, 334, 90, 24, ID_HTTPS_KEY);
-    label(L"系统服务:", 20, 318, 80);
-    control(L"STATIC", L"未安装", SS_CENTERIMAGE, 105, 314, 145, 24, ID_SERVICE_STATUS);
-    control(L"BUTTON", L"安装", 0, 260, 312, 75, 26, ID_SERVICE_INSTALL);
-    control(L"BUTTON", L"卸载", 0, 345, 312, 75, 26, ID_SERVICE_REMOVE);
-    control(L"BUTTON", L"开机启动", BS_AUTOCHECKBOX, 20, 350, 100, 24, ID_STARTUP);
-    control(L"BUTTON", L"启动时隐藏界面", BS_AUTOCHECKBOX, 135, 350, 145, 24, ID_HIDE_ON_STARTUP);
-    control(L"BUTTON", L"显示托盘图标", BS_AUTOCHECKBOX, 295, 350, 125, 24, ID_TRAY);
+    /* ---- 服务设置 ---- */
+    group_box(L"服务设置", UI_MARGIN - 8, y, sec_w, 110);
+    int iy = y + 22;
+    label(L"监听地址:", UI_FIELD_X - UI_LABEL_W + 12, iy + 4, UI_LABEL_W);
+    control(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL, UI_FIELD_X, iy, 190, UI_H, ID_BIND);
+    label(L"服务端口:", 316, iy + 4, 70);
+    control(L"EDIT", L"", WS_BORDER | ES_NUMBER, 390, iy, 90, UI_H, ID_PORT);
+    iy += UI_ROW;
+    label(L"页面标题:", UI_FIELD_X - UI_LABEL_W + 12, iy + 4, UI_LABEL_W);
+    control(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL, UI_FIELD_X, iy, UI_FIELD_W, UI_H, ID_TITLE);
+    y += 110 + UI_SEC_GAP;
 
-    label(L"界面快捷键:", 20, 390, 80);
-    control(L"BUTTON", L"启用", BS_AUTOCHECKBOX, 105, 386, 60, 24, ID_HOTKEY_ENABLE);
-    control(L"BUTTON", L"点击设置", 0, 175, 384, 180, 26, ID_HOTKEY_CAPTURE);
+    /* ---- 登录与操作密码 ---- */
+    group_box(L"登录与操作密码", UI_MARGIN - 8, y, sec_w, 140);
+    iy = y + 22;
+    label(L"登录账号:", UI_FIELD_X - UI_LABEL_W + 12, iy + 4, UI_LABEL_W);
+    control(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL, UI_FIELD_X, iy, UI_FIELD_W, UI_H, ID_USER);
+    iy += UI_ROW;
+    label(L"登录密码:", UI_FIELD_X - UI_LABEL_W + 12, iy + 4, UI_LABEL_W);
+    control(L"EDIT", L"", WS_BORDER | ES_PASSWORD | ES_AUTOHSCROLL, UI_FIELD_X, iy, UI_FIELD_W, UI_H, ID_PASS);
+    iy += UI_ROW;
+    label(L"删除密码:", UI_FIELD_X - UI_LABEL_W + 12, iy + 4, UI_LABEL_W);
+    control(L"EDIT", L"", WS_BORDER | ES_PASSWORD | ES_AUTOHSCROLL, UI_FIELD_X, iy, 200, UI_H, ID_DELPASS);
+    label(L"关机密码:", 316, iy + 4, 70);
+    control(L"EDIT", L"", WS_BORDER | ES_PASSWORD | ES_AUTOHSCROLL, 390, iy, 126, UI_H, ID_POWERPASS);
+    y += 140 + UI_SEC_GAP;
 
-    control(L"BUTTON", L"保存设置", BS_DEFPUSHBUTTON, 20, 438, 77, 30, ID_SAVE);
-    control(L"BUTTON", L"打开服务", 0, 105, 438, 77, 30, ID_BROWSER);
-    control(L"BUTTON", L"高级设置", 0, 190, 438, 77, 30, ID_CONFIG);
-    control(L"BUTTON", L"隐藏后台", 0, 275, 438, 77, 30, ID_HIDE);
-    control(L"BUTTON", L"退出程序", 0, 360, 438, 77, 30, ID_QUIT);
+    /* ---- 功能权限 ---- */
+    group_box(L"功能权限", UI_MARGIN - 8, y, sec_w, 78);
+    iy = y + 24;
+    control(L"BUTTON", L"上传", BS_AUTOCHECKBOX, UI_FIELD_X, iy, 62, UI_H, ID_UPLOAD);
+    control(L"BUTTON", L"下载", BS_AUTOCHECKBOX, UI_FIELD_X + 66, iy, 62, UI_H, ID_DOWNLOAD);
+    control(L"BUTTON", L"新建 / 移除目录", BS_AUTOCHECKBOX, UI_FIELD_X + 132, iy, 140, UI_H, ID_MKDIR);
+    control(L"BUTTON", L"删除", BS_AUTOCHECKBOX, UI_FIELD_X + 276, iy, 62, UI_H, ID_DELETE);
+    iy += UI_ROW;
+    control(L"BUTTON", L"允许关机 / 重启", BS_AUTOCHECKBOX, UI_FIELD_X, iy, 140, UI_H, ID_POWER);
+    control(L"BUTTON", L"记录操作日志", BS_AUTOCHECKBOX, UI_FIELD_X + 150, iy, 140, UI_H, ID_AUDIT);
+    y += 78 + UI_SEC_GAP;
+
+    /* ---- 回收站 ---- */
+    group_box(L"回收站", UI_MARGIN - 8, y, sec_w, 78);
+    iy = y + 24;
+    control(L"BUTTON", L"启用回收站", BS_AUTOCHECKBOX, UI_FIELD_X, iy, 130, UI_H, ID_TRASH);
+    label(L"保留天数:", UI_FIELD_X + 140, iy + 4, 70);
+    control(L"EDIT", L"", WS_BORDER | ES_NUMBER | WS_TABSTOP, UI_FIELD_X + 212, iy, 70, UI_H, ID_TRASH_DAYS);
+    control(L"STATIC", L"天（0 = 永久保留）", SS_LEFT, UI_FIELD_X + 288, iy + 4, 130, 22, -1);
+    iy += UI_ROW;
+    control(L"STATIC", L"删除的文件会移入各挂载目录下的回收站，可在网页中还原或彻底删除。",
+            SS_LEFT, UI_FIELD_X, iy + 3, UI_FIELD_W, 20, -1);
+    y += 78 + UI_SEC_GAP;
+
+    /* ---- 局域网 HTTPS ---- */
+    group_box(L"局域网 HTTPS", UI_MARGIN - 8, y, sec_w, 114);
+    iy = y + 24;
+    control(L"BUTTON", L"启用 HTTPS", BS_AUTOCHECKBOX, UI_FIELD_X, iy, 130, UI_H, ID_HTTPS);
+    label(L"端口:", UI_FIELD_X + 140, iy + 4, 40);
+    control(L"EDIT", L"", WS_BORDER | ES_NUMBER | WS_TABSTOP, UI_FIELD_X + 182, iy, 70, UI_H, ID_HTTPS_PORT);
+    iy += UI_ROW;
+    label(L"证书:", UI_FIELD_X - UI_LABEL_W + 12, iy + 4, UI_LABEL_W);
+    control(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, UI_FIELD_X, iy, 300, UI_H, ID_HTTPS_CERT);
+    control(L"BUTTON", L"选择...", 0, UI_FIELD_X + 308, iy, 60, UI_H, ID_HTTPS_CERT_BROWSE);
+    iy += UI_ROW;
+    label(L"私钥:", UI_FIELD_X - UI_LABEL_W + 12, iy + 4, UI_LABEL_W);
+    control(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, UI_FIELD_X, iy, 300, UI_H, ID_HTTPS_KEY);
+    control(L"BUTTON", L"选择...", 0, UI_FIELD_X + 308, iy, 60, UI_H, ID_HTTPS_KEY_BROWSE);
+    y += 114 + UI_SEC_GAP;
+
+    /* ---- 系统服务与启动 ---- */
+    group_box(L"系统服务与启动", UI_MARGIN - 8, y, sec_w, 86);
+    iy = y + 24;
+    label(L"服务状态:", UI_FIELD_X - UI_LABEL_W + 12, iy + 4, UI_LABEL_W);
+    control(L"STATIC", L"未安装", SS_CENTERIMAGE, UI_FIELD_X, iy, 150, UI_H, ID_SERVICE_STATUS);
+    control(L"BUTTON", L"安装服务", 0, UI_FIELD_X + 160, iy, 76, UI_H, ID_SERVICE_INSTALL);
+    control(L"BUTTON", L"卸载服务", 0, UI_FIELD_X + 242, iy, 76, UI_H, ID_SERVICE_REMOVE);
+    control(L"BUTTON", L"账号管理", 0, UI_FIELD_X + 326, iy, 86, UI_H, ID_ACCOUNTS);
+    iy += UI_ROW;
+    control(L"BUTTON", L"开机启动", BS_AUTOCHECKBOX, UI_FIELD_X, iy, 100, UI_H, ID_STARTUP);
+    control(L"BUTTON", L"启动时隐藏界面", BS_AUTOCHECKBOX, UI_FIELD_X + 106, iy, 150, UI_H, ID_HIDE_ON_STARTUP);
+    control(L"BUTTON", L"显示托盘图标", BS_AUTOCHECKBOX, UI_FIELD_X + 262, iy, 140, UI_H, ID_TRAY);
+    y += 86 + UI_SEC_GAP;
+
+    /* ---- 界面快捷键 ---- */
+    group_box(L"界面快捷键", UI_MARGIN - 8, y, sec_w, 60);
+    iy = y + 20;
+    control(L"BUTTON", L"启用快捷键", BS_AUTOCHECKBOX, UI_FIELD_X, iy, 130, UI_H, ID_HOTKEY_ENABLE);
+    control(L"BUTTON", L"点击设置快捷键", 0, UI_FIELD_X + 140, iy, 180, UI_H, ID_HOTKEY_CAPTURE);
+    y += 60 + UI_SEC_GAP + 4;
+
+    /* ---- 底部操作按钮 ---- */
+    control(L"BUTTON", L"保存设置", BS_DEFPUSHBUTTON, UI_MARGIN, y, 96, 32, ID_SAVE);
+    control(L"BUTTON", L"打开网页", 0, UI_MARGIN + 104, y, 96, 32, ID_BROWSER);
+    control(L"BUTTON", L"高级设置", 0, UI_MARGIN + 208, y, 96, 32, ID_CONFIG);
+    control(L"BUTTON", L"隐藏后台", 0, UI_MARGIN + 312, y, 96, 32, ID_HIDE);
+    control(L"BUTTON", L"退出程序", 0, UI_MARGIN + 416, y, 96, 32, ID_QUIT);
+    y += 32 + 12;
+
+    /* ---- 状态栏 ---- */
     control(L"STATIC", L"服务状态：正在后台运行\r\n操作提示：关闭主界面只会隐藏程序。\r\n恢复界面：单击/双击托盘图标或按全局快捷键。",
-            WS_BORDER | SS_LEFT | SS_NOPREFIX, 20, 485, 417, 68, ID_STATUS);
+            WS_BORDER | SS_LEFT | SS_NOPREFIX, UI_MARGIN, y, UI_RIGHT - UI_MARGIN, 64, ID_STATUS);
 
     apply_system_font();
 
@@ -738,12 +828,29 @@ static void create_controls(void) {
 
 static void server_thread(void *unused) { (void)unused; server_run_forever(&g_cfg); }
 
+/* Ask for a certificate/key PEM file and put its path into the given edit. */
+static void browse_pem_into(int edit_id, const wchar_t *title) {
+    wchar_t path[MAX_PATH] = L"";
+    OPENFILENAMEW ofn = {0};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = g_hwnd;
+    ofn.lpstrFilter = L"PEM 文件 (*.pem;*.crt;*.key)\0*.pem;*.crt;*.key\0所有文件 (*.*)\0*.*\0";
+    ofn.lpstrFile = path;
+    ofn.nMaxFile = MAX_PATH;
+    ofn.lpstrTitle = title;
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&ofn)) return;
+    SetDlgItemTextW(g_hwnd, edit_id, path);
+}
+
 static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     switch (msg) {
         case WM_COMMAND:
             switch (LOWORD(wp)) {
                 case ID_SAVE: save_settings(); break;
                 case ID_ACCOUNTS: open_accounts_window(); break;
+                case ID_HTTPS_CERT_BROWSE: browse_pem_into(ID_HTTPS_CERT, L"选择 HTTPS 证书文件"); break;
+                case ID_HTTPS_KEY_BROWSE: browse_pem_into(ID_HTTPS_KEY, L"选择 HTTPS 私钥文件"); break;
                 case ID_BROWSER: open_browser(); break;
                 case ID_CONFIG: open_config(); break;
                 case ID_HIDE: ShowWindow(hwnd, SW_HIDE); break;
@@ -883,7 +990,7 @@ int win_ui_run(void) {
     wc.hCursor = LoadCursorW(NULL, IDC_ARROW); wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
     RegisterClassW(&wc);
     g_hwnd = CreateWindowExW(0, APP_CLASS, APP_TITLE, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-                              CW_USEDEFAULT, CW_USEDEFAULT, 465, 623, NULL, NULL, wc.hInstance, NULL);
+                              CW_USEDEFAULT, CW_USEDEFAULT, 580, 940, NULL, NULL, wc.hInstance, NULL);
     if (!g_hwnd) return 1;
     create_controls(); add_tray();
     if (!apply_hotkey_from_cfg() && g_cfg.enable_hotkey) show_hotkey_register_failure();
