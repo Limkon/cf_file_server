@@ -13,6 +13,68 @@ from pathlib import Path
 TARGET = Path(__file__).resolve().parent.parent / "src" / "win_ui.c"
 
 
+CRLF = "\\r\\n"
+
+
+def _split_args(call: str) -> list[str]:
+    """Split the argument list of a call, ignoring commas inside strings."""
+    body = call[call.index("(") + 1 : call.rindex(")")]
+    args, cur, depth, in_str = [], "", 0, False
+    i = 0
+    while i < len(body):
+        c = body[i]
+        if in_str:
+            cur += c
+            if c == "\\" and i + 1 < len(body):
+                cur += body[i + 1]
+                i += 1
+            elif c == '"':
+                in_str = False
+        elif c == '"':
+            in_str = True
+            cur += c
+        elif c in "([{":
+            depth += 1
+            cur += c
+        elif c in ")]}":
+            depth -= 1
+            cur += c
+        elif c == "," and depth == 0:
+            args.append(cur.strip())
+            cur = ""
+        else:
+            cur += c
+        i += 1
+    if cur.strip():
+        args.append(cur.strip())
+    return args
+
+
+def check_multiline_statics(lines: list[str]) -> list[str]:
+    """Multi-line STATIC boxes must not get a hard-coded pixel height.
+
+    A fixed height next to explicit \r\n lines is what clipped the third
+    status-bar line: the applied font is taller than the default one, so the
+    last line fell outside the box. Height must come from UI_TEXT_H() (via a
+    variable) so it tracks the real font metrics.
+    """
+    text = "\n".join(lines)
+    problems = []
+    for m in re.finditer(r'\b(?:acct_)?control\(\s*L"STATIC".*?\);', text, re.S):
+        call = m.group(0)
+        if CRLF not in call:
+            continue
+        args = _split_args(call)          # class,text,style,x,y,w,h,id
+        height = args[6] if len(args) >= 7 else ""
+        if re.fullmatch(r"\d+", height):
+            line = text.count("\n", 0, m.start()) + 1
+            problems.append(
+                f"L{line}: multi-line STATIC has fixed height {height}px; "
+                f"use UI_TEXT_H(lines) so the font metrics decide"
+            )
+    return problems
+
+
 def main() -> int:
     lines = TARGET.read_text(encoding="utf-8").split("\n")
     defs: dict[str, int] = {}
@@ -34,6 +96,8 @@ def main() -> int:
                 problems.append(
                     f"L{lineno}: {token} used before its definition on L{defined_at}"
                 )
+
+    problems += check_multiline_statics(lines)
 
     if problems:
         for p in problems:
