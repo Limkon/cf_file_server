@@ -53,9 +53,24 @@
 #define ID_DELPASS 323
 #define ID_POWERPASS 324
 #define ID_AUDIT 325
+#define ID_ACCOUNTS 326
+/* 账号管理独立窗口控件（仅在该窗口内使用） */
+#define ID_ACCT_LIST 401
+#define ID_ACCT_NAME 402
+#define ID_ACCT_PASS 403
+#define ID_ACCT_P_DOWNLOAD 404
+#define ID_ACCT_P_UPLOAD 405
+#define ID_ACCT_P_MKDIR 406
+#define ID_ACCT_P_DELETE 407
+#define ID_ACCT_P_POWER 408
+#define ID_ACCT_ACTIVE 409
+#define ID_ACCT_SAVE 410
+#define ID_ACCT_DELETE 411
+#define ID_ACCT_CLOSE 412
 
 static server_config_t g_cfg;
 static HWND g_hwnd;
+static HWND g_acct_hwnd; /* 账号管理独立窗口（未打开时为 NULL） */
 static NOTIFYICONDATAW g_tray;
 static HANDLE g_instance_mutex;
 static HFONT g_app_font;
@@ -365,6 +380,254 @@ static void service_action(bool install) {
                 L"提示", MB_OK | MB_ICONINFORMATION);
 }
 
+/* ---- 其他账号管理（独立窗口） ----
+ * 主界面只留一个「账号管理」入口，点开后在本窗口增删改其他账号及其权限，
+ * 每次修改立即写入 config.ini 的 [accounts] 段。 */
+
+static void acct_set_text(int id, const char *value) {
+    wchar_t text[2048];
+    utf8_to_wide(value, text, (int)(sizeof(text) / sizeof(text[0])));
+    SetDlgItemTextW(g_acct_hwnd, id, text);
+}
+
+static void acct_get_text(int id, char *out, int cap) {
+    wchar_t text[2048];
+    GetDlgItemTextW(g_acct_hwnd, id, text, (int)(sizeof(text) / sizeof(text[0])));
+    wide_to_utf8(text, out, cap);
+}
+
+/* 权限位转可读文本，如 "下载 上传"；无权限时显示 "仅浏览"。 */
+static void format_acct_perms(unsigned perms, wchar_t *buf, int cap) {
+    buf[0] = L'\0';
+    static const struct { unsigned bit; const wchar_t *text; } items[] = {
+        { ACCT_P_DOWNLOAD, L"下载" }, { ACCT_P_UPLOAD, L"上传" },
+        { ACCT_P_MKDIR, L"新建目录" }, { ACCT_P_DELETE, L"删除" },
+        { ACCT_P_POWER, L"关机/重启" },
+    };
+    for (size_t i = 0; i < sizeof(items) / sizeof(items[0]); i++) {
+        if (perms & items[i].bit) {
+            if (buf[0]) wcscat(buf, L" ");
+            wcscat(buf, items[i].text);
+        }
+    }
+    if (!buf[0]) wcscpy(buf, L"仅浏览");
+}
+
+static void acct_refresh_list(void) {
+    if (!g_acct_hwnd) return;
+    HWND list = GetDlgItem(g_acct_hwnd, ID_ACCT_LIST);
+    SendMessageW(list, LB_RESETCONTENT, 0, 0);
+    for (int i = 0; i < g_cfg.account_count; i++) {
+        const account_entry_t *a = &g_cfg.accounts[i];
+        wchar_t name[64], perms[128], line[256];
+        utf8_to_wide(a->username, name, 64);
+        format_acct_perms(a->perms, perms, 128);
+        swprintf(line, 256, L"%ls  [%ls]  权限: %ls", name,
+                 a->active ? L"已激活" : L"未激活", perms);
+        SendMessageW(list, LB_ADDSTRING, 0, (LPARAM)line);
+    }
+}
+
+static void acct_set_check(int id, bool on) {
+    CheckDlgButton(g_acct_hwnd, id, on ? BST_CHECKED : BST_UNCHECKED);
+}
+
+static bool acct_get_check(int id) {
+    return IsDlgButtonChecked(g_acct_hwnd, id) == BST_CHECKED;
+}
+
+/* 把列表选中项载入编辑区；无选中时清空。 */
+static void acct_load_selected(void) {
+    if (!g_acct_hwnd) return;
+    HWND list = GetDlgItem(g_acct_hwnd, ID_ACCT_LIST);
+    LRESULT sel = SendMessageW(list, LB_GETCURSEL, 0, 0);
+    if (sel == LB_ERR || sel < 0 || sel >= g_cfg.account_count) {
+        acct_set_text(ID_ACCT_NAME, "");
+        acct_set_text(ID_ACCT_PASS, "");
+        acct_set_check(ID_ACCT_P_DOWNLOAD, false);
+        acct_set_check(ID_ACCT_P_UPLOAD, false);
+        acct_set_check(ID_ACCT_P_MKDIR, false);
+        acct_set_check(ID_ACCT_P_DELETE, false);
+        acct_set_check(ID_ACCT_P_POWER, false);
+        acct_set_check(ID_ACCT_ACTIVE, false);
+        return;
+    }
+    const account_entry_t *a = &g_cfg.accounts[sel];
+    acct_set_text(ID_ACCT_NAME, a->username);
+    acct_set_text(ID_ACCT_PASS, a->password);
+    acct_set_check(ID_ACCT_P_DOWNLOAD, (a->perms & ACCT_P_DOWNLOAD) != 0);
+    acct_set_check(ID_ACCT_P_UPLOAD, (a->perms & ACCT_P_UPLOAD) != 0);
+    acct_set_check(ID_ACCT_P_MKDIR, (a->perms & ACCT_P_MKDIR) != 0);
+    acct_set_check(ID_ACCT_P_DELETE, (a->perms & ACCT_P_DELETE) != 0);
+    acct_set_check(ID_ACCT_P_POWER, (a->perms & ACCT_P_POWER) != 0);
+    acct_set_check(ID_ACCT_ACTIVE, a->active);
+}
+
+/* 去掉字符串首尾空格（原地修改）。 */
+static void trim_inplace(char *s) {
+    char *end;
+    while (*s == ' ' || *s == '\t') memmove(s, s + 1, strlen(s));
+    end = s + strlen(s);
+    while (end > s && (end[-1] == ' ' || end[-1] == '\t')) *--end = '\0';
+}
+
+/* 添加或更新编辑区账号，保存后刷新列表。 */
+static void acct_save_selected(void) {
+    char name[64], pass[128];
+    acct_get_text(ID_ACCT_NAME, name, sizeof(name));
+    acct_get_text(ID_ACCT_PASS, pass, sizeof(pass));
+    trim_inplace(name);
+    if (!name[0]) {
+        MessageBoxW(g_acct_hwnd, L"请填写账号名。", L"账号管理", MB_OK | MB_ICONWARNING);
+        return;
+    }
+    if (strcmp(name, g_cfg.username) == 0) {
+        MessageBoxW(g_acct_hwnd, L"该名称与主账号相同，登录时主账号优先，本账号将无法使用。\n请换一个名称。",
+                    L"账号管理", MB_OK | MB_ICONWARNING);
+        return;
+    }
+    bool active = acct_get_check(ID_ACCT_ACTIVE);
+    if (active && !pass[0]) {
+        MessageBoxW(g_acct_hwnd, L"激活的账号必须设置登录密码（空密码账号无法登录）。",
+                    L"账号管理", MB_OK | MB_ICONWARNING);
+        return;
+    }
+    unsigned perms = 0;
+    if (acct_get_check(ID_ACCT_P_DOWNLOAD)) perms |= ACCT_P_DOWNLOAD;
+    if (acct_get_check(ID_ACCT_P_UPLOAD)) perms |= ACCT_P_UPLOAD;
+    if (acct_get_check(ID_ACCT_P_MKDIR)) perms |= ACCT_P_MKDIR;
+    if (acct_get_check(ID_ACCT_P_DELETE)) perms |= ACCT_P_DELETE;
+    if (acct_get_check(ID_ACCT_P_POWER)) perms |= ACCT_P_POWER;
+
+    int idx = -1;
+    for (int i = 0; i < g_cfg.account_count; i++) {
+        if (strcmp(g_cfg.accounts[i].username, name) == 0) { idx = i; break; }
+    }
+    if (idx < 0) {
+        if (g_cfg.account_count >= CFFS_MAX_ACCOUNTS) {
+            MessageBoxW(g_acct_hwnd, L"账号数量已达到上限（16 个）。", L"账号管理", MB_OK | MB_ICONWARNING);
+            return;
+        }
+        idx = g_cfg.account_count++;
+    }
+    snprintf(g_cfg.accounts[idx].username, sizeof(g_cfg.accounts[idx].username), "%s", name);
+    snprintf(g_cfg.accounts[idx].password, sizeof(g_cfg.accounts[idx].password), "%s", pass);
+    g_cfg.accounts[idx].perms = perms;
+    g_cfg.accounts[idx].active = active;
+    if (config_save(&g_cfg) != 0) {
+        MessageBoxW(g_acct_hwnd, L"保存失败，请检查配置文件权限。", L"账号管理", MB_OK | MB_ICONERROR);
+        return;
+    }
+    acct_refresh_list();
+    HWND list = GetDlgItem(g_acct_hwnd, ID_ACCT_LIST);
+    SendMessageW(list, LB_SETCURSEL, idx, 0);
+    acct_load_selected();
+}
+
+static void acct_delete_selected(void) {
+    HWND list = GetDlgItem(g_acct_hwnd, ID_ACCT_LIST);
+    LRESULT sel = SendMessageW(list, LB_GETCURSEL, 0, 0);
+    if (sel == LB_ERR || sel < 0 || sel >= g_cfg.account_count) return;
+    wchar_t name[64], msg[160];
+    utf8_to_wide(g_cfg.accounts[sel].username, name, 64);
+    swprintf(msg, 160, L"确定删除账号 %ls 吗？", name);
+    if (MessageBoxW(g_acct_hwnd, msg, L"账号管理", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+    for (int i = (int)sel; i + 1 < g_cfg.account_count; i++) {
+        g_cfg.accounts[i] = g_cfg.accounts[i + 1];
+    }
+    g_cfg.account_count--;
+    if (config_save(&g_cfg) != 0) {
+        MessageBoxW(g_acct_hwnd, L"保存失败，请检查配置文件权限。", L"账号管理", MB_OK | MB_ICONERROR);
+        return;
+    }
+    acct_refresh_list();
+    acct_load_selected();
+}
+
+static HWND acct_control(const wchar_t *cls, const wchar_t *text, DWORD style,
+                         int x, int y, int w, int h, int id) {
+    return CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style,
+                           x, y, w, h, g_acct_hwnd, (HMENU)(INT_PTR)id,
+                           GetModuleHandleW(NULL), NULL);
+}
+
+static void acct_label(const wchar_t *text, int x, int y, int w) {
+    acct_control(L"STATIC", text, 0, x, y, w, 22, 0);
+}
+
+static LRESULT CALLBACK acct_window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    switch (msg) {
+        case WM_COMMAND:
+            switch (LOWORD(wp)) {
+                case ID_ACCT_SAVE: acct_save_selected(); break;
+                case ID_ACCT_DELETE: acct_delete_selected(); break;
+                case ID_ACCT_CLOSE: DestroyWindow(hwnd); break;
+                case ID_ACCT_LIST:
+                    if (HIWORD(wp) == LBN_SELCHANGE) acct_load_selected();
+                    break;
+            }
+            return 0;
+        case WM_CLOSE: DestroyWindow(hwnd); return 0;
+        case WM_DESTROY: g_acct_hwnd = NULL; return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static void open_accounts_window(void) {
+    if (g_acct_hwnd) {
+        ShowWindow(g_acct_hwnd, SW_SHOW);
+        SetForegroundWindow(g_acct_hwnd);
+        return;
+    }
+    static bool registered = false;
+    if (!registered) {
+        WNDCLASSW wc = {0};
+        wc.lpfnWndProc = acct_window_proc;
+        wc.hInstance = GetModuleHandleW(NULL);
+        wc.lpszClassName = L"CFFileServerAccounts";
+        wc.hIcon = LoadIconW(wc.hInstance, MAKEINTRESOURCEW(IDI_APPICON));
+        wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+        wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+        RegisterClassW(&wc);
+        registered = true;
+    }
+    g_acct_hwnd = CreateWindowExW(0, L"CFFileServerAccounts", L"账号管理 - 文件服务助手",
+                                  WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+                                  CW_USEDEFAULT, CW_USEDEFAULT, 465, 430,
+                                  g_hwnd, NULL, GetModuleHandleW(NULL), NULL);
+    if (!g_acct_hwnd) return;
+
+    acct_control(L"LISTBOX", L"", WS_BORDER | LBS_NOTIFY | WS_VSCROLL, 20, 18, 409, 130, ID_ACCT_LIST);
+    acct_label(L"账号名:", 20, 162, 80);
+    acct_control(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL, 105, 158, 315, 24, ID_ACCT_NAME);
+    acct_label(L"密码:", 20, 198, 80);
+    acct_control(L"EDIT", L"", WS_BORDER | ES_PASSWORD | ES_AUTOHSCROLL, 105, 194, 315, 24, ID_ACCT_PASS);
+    acct_label(L"权限:", 20, 234, 80);
+    acct_control(L"BUTTON", L"下载", BS_AUTOCHECKBOX, 105, 230, 55, 24, ID_ACCT_P_DOWNLOAD);
+    acct_control(L"BUTTON", L"上传", BS_AUTOCHECKBOX, 165, 230, 55, 24, ID_ACCT_P_UPLOAD);
+    acct_control(L"BUTTON", L"新建目录", BS_AUTOCHECKBOX, 225, 230, 85, 24, ID_ACCT_P_MKDIR);
+    acct_control(L"BUTTON", L"删除", BS_AUTOCHECKBOX, 315, 230, 55, 24, ID_ACCT_P_DELETE);
+    acct_control(L"BUTTON", L"关机/重启", BS_AUTOCHECKBOX, 105, 258, 95, 24, ID_ACCT_P_POWER);
+    acct_control(L"BUTTON", L"激活该账号", BS_AUTOCHECKBOX, 215, 258, 120, 24, ID_ACCT_ACTIVE);
+    acct_control(L"BUTTON", L"添加 / 更新", BS_DEFPUSHBUTTON, 20, 300, 100, 30, ID_ACCT_SAVE);
+    acct_control(L"BUTTON", L"删除选中", 0, 130, 300, 100, 30, ID_ACCT_DELETE);
+    acct_control(L"BUTTON", L"关闭", 0, 329, 300, 100, 30, ID_ACCT_CLOSE);
+    acct_control(L"STATIC",
+                 L"浏览/搜索对所有激活账号可用；权限受主界面全局开关进一步限制。\r\n"
+                 L"未激活或密码为空的账号无法登录；与主账号同名时主账号优先。",
+                 SS_LEFT | SS_NOPREFIX, 20, 342, 409, 40, 0);
+
+    /* 字体与主窗口保持一致 */
+    if (g_app_font) {
+        SendMessageW(g_acct_hwnd, WM_SETFONT, (WPARAM)g_app_font, TRUE);
+        EnumChildWindows(g_acct_hwnd, set_child_font, (LPARAM)g_app_font);
+    }
+    acct_refresh_list();
+    acct_load_selected();
+    ShowWindow(g_acct_hwnd, SW_SHOW);
+    UpdateWindow(g_acct_hwnd);
+}
+
 static HWND control(const wchar_t *cls, const wchar_t *text, DWORD style,
                     int x, int y, int w, int h, int id) {
     return CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style,
@@ -390,6 +653,7 @@ static void create_controls(void) {
     control(L"BUTTON", L"下载", BS_AUTOCHECKBOX, 155, 242, 50, 24, ID_DOWNLOAD);
     control(L"BUTTON", L"新建/移除目录", BS_AUTOCHECKBOX, 205, 242, 110, 24, ID_MKDIR);
     control(L"BUTTON", L"删除", BS_AUTOCHECKBOX, 315, 242, 50, 24, ID_DELETE);
+    control(L"BUTTON", L"账号管理", 0, 372, 240, 65, 26, ID_ACCOUNTS);
     label(L"远程控制:", 20, 282, 80);
     control(L"BUTTON", L"允许关机 / 重启", BS_AUTOCHECKBOX, 105, 278, 145, 24, ID_POWER);
     control(L"BUTTON", L"记录操作日志", BS_AUTOCHECKBOX, 260, 278, 130, 24, ID_AUDIT);
@@ -442,6 +706,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_COMMAND:
             switch (LOWORD(wp)) {
                 case ID_SAVE: save_settings(); break;
+                case ID_ACCOUNTS: open_accounts_window(); break;
                 case ID_BROWSER: open_browser(); break;
                 case ID_CONFIG: open_config(); break;
                 case ID_HIDE: ShowWindow(hwnd, SW_HIDE); break;

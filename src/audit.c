@@ -54,13 +54,14 @@ static void sanitize_field(const char *src, char *dst, size_t dst_sz) {
     dst[i] = '\0';
 }
 
-void audit_log(const server_config_t *cfg, const char *client_ip,
+void audit_log(const server_config_t *cfg, const char *client_ip, const char *user,
                const char *op, const char *detail, const char *result) {
     if (!cfg || !cfg->enable_audit_log) return;
     if (!g_audit_inited) return;
 
-    char ip[128], opc[32], det[512], res[64];
+    char ip[128], usr[128], opc[32], det[512], res[64];
     sanitize_field(client_ip, ip, sizeof(ip));
+    sanitize_field(user, usr, sizeof(usr));
     sanitize_field(op, opc, sizeof(opc));
     sanitize_field(detail, det, sizeof(det));
     sanitize_field(result, res, sizeof(res));
@@ -103,7 +104,7 @@ void audit_log(const server_config_t *cfg, const char *client_ip,
             }
         }
         if (fp) {
-            fprintf(fp, "[%s] %s %s %s -> %s\n", ts, ip, opc, det, res);
+            fprintf(fp, "[%s] %s %s %s %s -> %s\n", ts, ip, usr, opc, det, res);
             fclose(fp);
         }
     }

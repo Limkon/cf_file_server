@@ -5,12 +5,34 @@
 #include <stdbool.h>
 
 #define CFFS_MAX_MOUNTS 64
+#define CFFS_MAX_ACCOUNTS 16
+
+/* Extra-account permission bits. Browsing/searching/inline view is granted
+ * to every active account; these bits gate the rest. Effective permission
+ * is (account bits AND global allow_* switches), except that a configured
+ * delete_password lets the delete branch bypass the global switches
+ * (the account bits still apply). */
+#define ACCT_P_DOWNLOAD (1u << 0)
+#define ACCT_P_UPLOAD   (1u << 1)
+#define ACCT_P_MKDIR    (1u << 2) /* mkdir + rmdir, mirroring allow_mkdir */
+#define ACCT_P_DELETE   (1u << 3) /* delete files */
+#define ACCT_P_POWER    (1u << 4) /* shutdown / restart */
+#define ACCT_P_ALL      (ACCT_P_DOWNLOAD | ACCT_P_UPLOAD | ACCT_P_MKDIR | \
+                         ACCT_P_DELETE | ACCT_P_POWER)
 
 typedef struct {
     char name[128];              /* Virtual mount alias shown on Web UI, e.g. "C盘" */
     char raw_path[CFFS_MAX_PATH];/* Original configured path, e.g. "C:\" */
     char real_root[CFFS_MAX_PATH];/* Canonicalized root path */
 } mount_entry_t;
+
+/* Extra login account. active=false or empty password => cannot log in. */
+typedef struct {
+    char username[64];
+    char password[128];
+    unsigned perms; /* ACCT_P_* bits */
+    bool active;
+} account_entry_t;
 
 typedef struct {
     char config_file[CFFS_MAX_PATH];
@@ -45,6 +67,8 @@ typedef struct {
     cffs_mutex_t lock;
     mount_entry_t mounts[CFFS_MAX_MOUNTS];
     int mount_count;
+    account_entry_t accounts[CFFS_MAX_ACCOUNTS];
+    int account_count;
 } server_config_t;
 
 void config_init_defaults(server_config_t *cfg);

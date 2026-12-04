@@ -163,6 +163,10 @@ static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_
         send_json_err(client, 403, "当前配置已禁用上传功能");
         return;
     }
+    if (!(req->acct_perms & ACCT_P_UPLOAD)) {
+        send_json_err(client, 403, "当前账号没有上传权限");
+        return;
+    }
 
     char vpath[CFFS_MAX_PATH] = {0};
     char fname[CFFS_MAX_NAME] = {0};
@@ -247,7 +251,7 @@ static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_
         char detail[1024];
         snprintf(detail, sizeof(detail), "%s/%s +%llu字节", vpath, fname,
                  (unsigned long long)(req->content_length));
-        audit_log(cfg, req->client_ip, "UPLOAD", detail, "OK");
+        audit_log(cfg, req->client_ip, req->auth_user, "UPLOAD", detail, "OK");
     }
     send_json_ok(client);
 }
@@ -255,6 +259,10 @@ static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_
 static void handle_api_mkdir(server_config_t *cfg, sock_t client, const http_request_t *req) {
     if (!cfg->allow_mkdir) {
         send_json_err(client, 403, "当前配置已禁用新建文件夹");
+        return;
+    }
+    if (!(req->acct_perms & ACCT_P_MKDIR)) {
+        send_json_err(client, 403, "当前账号没有新建目录权限");
         return;
     }
     char vpath[CFFS_MAX_PATH] = {0};
@@ -284,7 +292,7 @@ static void handle_api_mkdir(server_config_t *cfg, sock_t client, const http_req
     {
         char detail[1024];
         snprintf(detail, sizeof(detail), "%s/%s", vpath, name);
-        audit_log(cfg, req->client_ip, "MKDIR", detail, "OK");
+        audit_log(cfg, req->client_ip, req->auth_user, "MKDIR", detail, "OK");
     }
     send_json_ok(client);
 }
@@ -325,16 +333,26 @@ static void handle_api_delete(server_config_t *cfg, sock_t client, const http_re
         }
         if (!auth_check_delete_password(cfg, provided)) {
             auth_record_result(AUTH_CH_DELETE, req->client_ip, false, provided[0] != '\0');
-            audit_log(cfg, req->client_ip, "DELETE", vpath, "密码错误");
+            audit_log(cfg, req->client_ip, req->auth_user, "DELETE", vpath, "密码错误");
             send_json_err(client, 403, "删除密码错误或未提供，拒绝删除");
             return;
         }
         auth_record_result(AUTH_CH_DELETE, req->client_ip, true, true);
-        /* Password correct: deletion allowed regardless of allow_* switches. */
+        /* Password correct: deletion allowed regardless of allow_* switches,
+         * but extra accounts still need their own delete bits. */
+        if (info.is_dir ? !(req->acct_perms & ACCT_P_MKDIR)
+                        : !(req->acct_perms & ACCT_P_DELETE)) {
+            send_json_err(client, 403, "当前账号没有删除权限");
+            return;
+        }
     } else if (info.is_dir ? !cfg->allow_mkdir : !cfg->allow_delete) {
         send_json_err(client, 403, info.is_dir
             ? "当前配置已禁用移除目录功能（由 allow_mkdir 控制）"
             : "当前配置已禁用删除文件功能（由 allow_delete 控制）");
+        return;
+    } else if (info.is_dir ? !(req->acct_perms & ACCT_P_MKDIR)
+                           : !(req->acct_perms & ACCT_P_DELETE)) {
+        send_json_err(client, 403, "当前账号没有删除权限");
         return;
     }
 
@@ -342,7 +360,7 @@ static void handle_api_delete(server_config_t *cfg, sock_t client, const http_re
         send_json_err(client, 500, "删除失败（若为文件夹，需先清空内部文件）");
         return;
     }
-    audit_log(cfg, req->client_ip, "DELETE", vpath, "OK");
+    audit_log(cfg, req->client_ip, req->auth_user, "DELETE", vpath, "OK");
     send_json_ok(client);
 }
 
@@ -410,7 +428,7 @@ static void handle_search_page(server_config_t *cfg, sock_t client, const http_r
     }
     strbuf_t html;
     if (keyword[0] == '\0') {
-        render_search_html(cfg, base, keyword, NULL, NULL, &html);
+        render_search_html(cfg, req, base, keyword, NULL, NULL, &html);
     } else {
         search_results_t results;
         char err[256] = {0};
@@ -420,9 +438,9 @@ static void handle_search_page(server_config_t *cfg, sock_t client, const http_r
             return;
         }
         if (rc != 0) {
-            render_search_html(cfg, base, keyword, NULL, err[0] ? err : "搜索失败", &html);
+            render_search_html(cfg, req, base, keyword, NULL, err[0] ? err : "搜索失败", &html);
         } else {
-            render_search_html(cfg, base, keyword, &results, NULL, &html);
+            render_search_html(cfg, req, base, keyword, &results, NULL, &html);
             search_results_free(&results);
         }
     }
@@ -438,6 +456,10 @@ static void handle_search_page(server_config_t *cfg, sock_t client, const http_r
 static void handle_api_download_zip(server_config_t *cfg, sock_t client, http_request_t *req) {
     if (!cfg->allow_download) {
         send_json_err(client, 403, "当前配置已禁用下载功能");
+        return;
+    }
+    if (!(req->acct_perms & ACCT_P_DOWNLOAD)) {
+        send_json_err(client, 403, "当前账号没有下载权限");
         return;
     }
     if (req->content_length == 0 || req->content_length > CFFS_ZIPSEL_MAX_BODY) {
@@ -585,7 +607,7 @@ static void handle_api_download_zip(server_config_t *cfg, sock_t client, http_re
     {
         char detail[64];
         snprintf(detail, sizeof(detail), "%zu项", n);
-        audit_log(cfg, req->client_ip, "ZIP", detail, "OK");
+        audit_log(cfg, req->client_ip, req->auth_user, "ZIP", detail, "OK");
     }
     sb_free(&headers);
     fclose(archive);
@@ -594,6 +616,10 @@ static void handle_api_download_zip(server_config_t *cfg, sock_t client, http_re
 static void handle_api_power(server_config_t *cfg, sock_t client, const http_request_t *req) {
     if (!cfg->allow_power_control) {
         send_json_err(client, 403, "远程关机和重启功能未启用");
+        return;
+    }
+    if (!(req->acct_perms & ACCT_P_POWER)) {
+        send_json_err(client, 403, "当前账号没有关机/重启权限");
         return;
     }
     /* A custom header forces cross-origin browsers to preflight, preventing CSRF. */
@@ -617,7 +643,7 @@ static void handle_api_power(server_config_t *cfg, sock_t client, const http_req
         }
         if (!auth_check_power_password(cfg, provided)) {
             auth_record_result(AUTH_CH_POWER, req->client_ip, false, provided[0] != '\0');
-            audit_log(cfg, req->client_ip, "POWER", "密码验证", "密码错误");
+            audit_log(cfg, req->client_ip, req->auth_user, "POWER", "密码验证", "密码错误");
             send_json_err(client, 403, "关机密码错误或未提供，拒绝执行");
             return;
         }
@@ -639,13 +665,17 @@ static void handle_api_power(server_config_t *cfg, sock_t client, const http_req
         send_json_err(client, 500, "无法执行电源操作，请检查系统权限");
         return;
     }
-    audit_log(cfg, req->client_ip, "POWER", restart ? "restart" : "shutdown", "OK");
+    audit_log(cfg, req->client_ip, req->auth_user, "POWER", restart ? "restart" : "shutdown", "OK");
     send_json_ok(client);
 }
 
 static void handle_api_mounts(server_config_t *cfg, sock_t client, const http_request_t *req) {
     if (!cfg->allow_web_mount) {
         send_json_err(client, 403, "当前配置已锁定在线挂载修改");
+        return;
+    }
+    if (req->account_idx >= 0) {
+        send_json_err(client, 403, "只有主账号可以修改挂载");
         return;
     }
 
@@ -672,7 +702,7 @@ static void handle_api_mounts(server_config_t *cfg, sock_t client, const http_re
         {
             char detail[1024];
             snprintf(detail, sizeof(detail), "add %s => %s", name, dpath);
-            audit_log(cfg, req->client_ip, "MOUNT", detail, "OK");
+            audit_log(cfg, req->client_ip, req->auth_user, "MOUNT", detail, "OK");
         }
         send_json_ok(client);
     } else if (strcmp(action, "remove") == 0) {
@@ -684,7 +714,7 @@ static void handle_api_mounts(server_config_t *cfg, sock_t client, const http_re
         {
             char detail[256];
             snprintf(detail, sizeof(detail), "remove %s", name);
-            audit_log(cfg, req->client_ip, "MOUNT", detail, "OK");
+            audit_log(cfg, req->client_ip, req->auth_user, "MOUNT", detail, "OK");
         }
         send_json_ok(client);
     } else {
@@ -704,15 +734,23 @@ void handle_http_request(server_config_t *cfg, sock_t client, http_request_t *re
         return;
     }
 
-    if (!auth_check_request(cfg, req)) {
+    char auth_user[128] = {0};
+    int account_idx = auth_login(cfg, req, auth_user, sizeof(auth_user));
+    if (account_idx == AUTH_LOGIN_FAIL) {
         bool had_credentials = (req->auth_header[0] != '\0' && cfg->password[0] != '\0');
         auth_record_result(AUTH_CH_LOGIN, client_ip, false, had_credentials);
         if (had_credentials) {
-            audit_log(cfg, client_ip, "AUTH", "登录密码错误", "DENIED");
+            char detail[192];
+            snprintf(detail, sizeof(detail), "用户%s密码错误",
+                     auth_user[0] ? auth_user : "?");
+            audit_log(cfg, client_ip, auth_user, "AUTH", detail, "DENIED");
         }
         auth_send_challenge(client);
         return;
     }
+    req->account_idx = account_idx;
+    req->acct_perms = auth_effective_perms(cfg, account_idx);
+    snprintf(req->auth_user, sizeof(req->auth_user), "%s", auth_user);
     auth_record_result(AUTH_CH_LOGIN, client_ip, true, true);
 
     /* API Routes */
@@ -784,7 +822,7 @@ void handle_http_request(server_config_t *cfg, sock_t client, http_request_t *re
 
     if (res.is_virtual_root) {
         strbuf_t html;
-        render_virtual_root_html(cfg, &html);
+        render_virtual_root_html(cfg, req, &html);
         http_send_html(client, 200, html.data, is_head ? 0 : html.len);
         sb_free(&html);
         return;
@@ -805,12 +843,16 @@ void handle_http_request(server_config_t *cfg, sock_t client, http_request_t *re
             http_send_error(client, 403, "Forbidden", "当前配置已禁用下载功能");
             return;
         }
+        if (download_zip && !(req->acct_perms & ACCT_P_DOWNLOAD)) {
+            http_send_error(client, 403, "Forbidden", "当前账号没有下载权限");
+            return;
+        }
         if (download_zip) {
             handle_directory_download(client, &res);
             return;
         }
         strbuf_t html;
-        render_directory_html(cfg, &res, &html);
+        render_directory_html(cfg, req, &res, &html);
         http_send_html(client, 200, html.data, is_head ? 0 : html.len);
         sb_free(&html);
     } else {
@@ -819,6 +861,10 @@ void handle_http_request(server_config_t *cfg, sock_t client, http_request_t *re
                               strcmp(dl_flag, "1") == 0;
         if (force_download && !cfg->allow_download) {
             http_send_error(client, 403, "Forbidden", "当前配置已禁用下载功能");
+            return;
+        }
+        if (force_download && !(req->acct_perms & ACCT_P_DOWNLOAD)) {
+            http_send_error(client, 403, "Forbidden", "当前账号没有下载权限");
             return;
         }
         handle_file_stream(client, req, res.real_path, st.size, is_head);

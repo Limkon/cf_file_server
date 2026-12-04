@@ -25,6 +25,11 @@ typedef struct {
     /* Resolved source IP (auth_get_client_ip), filled by handle_http_request
      * before auth so sub-handlers can use it for audit/brute-force. */
     char client_ip[128];
+    /* Authenticated identity, filled by handle_http_request after login:
+     * account_idx -1 = main account, >=0 = extra account index. */
+    int account_idx;
+    unsigned acct_perms; /* auth_effective_perms() result for this request */
+    char auth_user[128];
     uint64_t content_length;
 
     /* Buffered body tail read together with headers */

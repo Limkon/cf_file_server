@@ -158,7 +158,7 @@ static void append_html_head(strbuf_t *sb, const char *title) {
     sb_append_str(sb, "</style></head><body><div class=\"wrap\">");
 }
 
-int render_virtual_root_html(server_config_t *cfg, strbuf_t *out) {
+int render_virtual_root_html(server_config_t *cfg, const http_request_t *req, strbuf_t *out) {
     sb_init(out, 8192);
     append_html_head(out, cfg->title);
 
@@ -169,17 +169,17 @@ int render_virtual_root_html(server_config_t *cfg, strbuf_t *out) {
         "<input type=\"text\" id=\"qSearch\" placeholder=\"全盘搜索文件名...\" "
         "onkeydown=\"if(event.key==='Enter')goSearchRoot()\">"
         "<button class=\"btn\" onclick=\"goSearchRoot()\">&#128269; 搜索</button>");
-    if (cfg->allow_web_mount) {
+    if (req->account_idx < 0 && cfg->allow_web_mount) {
         sb_append_str(out, "<button class=\"btn btn-primary\" onclick=\"toggleAddBox()\">+ 添加访问目录 / 磁盘</button>");
     }
-    if (cfg->allow_power_control) {
+    if (req->acct_perms & ACCT_P_POWER) {
         sb_append_str(out,
             "<button class=\"btn btn-danger\" onclick=\"powerAction('restart')\">重启主机</button>"
             "<button class=\"btn btn-danger\" onclick=\"powerAction('shutdown')\">关闭主机</button>");
     }
     sb_append_str(out, "</div></div>");
 
-    if (cfg->allow_web_mount) {
+    if (req->account_idx < 0 && cfg->allow_web_mount) {
         sb_append_str(out,
             "<div id=\"addBox\" class=\"card\" style=\"display:none;padding:16px;margin-bottom:14px\">"
             "<div style=\"font-weight:700;margin-bottom:10px\">添加本机磁盘或指定目录到网页访问</div>"
@@ -220,7 +220,7 @@ int render_virtual_root_html(server_config_t *cfg, strbuf_t *out) {
             sb_append_str(out, "<div style=\"display:flex;gap:6px\"><a class=\"btn\" href=\"/");
             sb_append_url_encoded_path(out, m->name);
             sb_append_str(out, "\">进入</a>");
-            if (cfg->allow_web_mount) {
+            if (req->account_idx < 0 && cfg->allow_web_mount) {
                 sb_append_str(out, "<button class=\"btn btn-danger\" data-name=\"");
                 sb_append_html_escaped(out, m->name);
                 sb_append_str(out, "\" onclick=\"removeMount(this.getAttribute('data-name'))\">移除</button>");
@@ -231,7 +231,7 @@ int render_virtual_root_html(server_config_t *cfg, strbuf_t *out) {
     }
     cffs_mutex_unlock(&cfg->lock);
 
-    if (cfg->allow_web_mount) {
+    if (req->account_idx < 0 && cfg->allow_web_mount) {
         sb_append_str(out,
             "<script>"
             "function toggleAddBox(){var b=document.getElementById('addBox');b.style.display=b.style.display==='none'?'block':'none';}"
@@ -253,7 +253,7 @@ int render_virtual_root_html(server_config_t *cfg, strbuf_t *out) {
             "}"
             "</script>");
     }
-    if (cfg->allow_power_control) {
+    if (req->acct_perms & ACCT_P_POWER) {
         sb_append_str(out, "<script>\nconst REQUIRE_POWER_PASS = ");
         sb_append_str(out, (cfg->power_password[0] != '\0') ? "true" : "false");
         sb_append_str(out,
@@ -317,11 +317,11 @@ static void render_breadcrumbs(strbuf_t *sb, const char *clean_vpath) {
     sb_append_str(sb, "</div>");
 }
 
-static void render_selbar(strbuf_t *sb, server_config_t *cfg) {
-    bool can_del = cfg->allow_delete || cfg->allow_mkdir || cfg->delete_password[0] != '\0';
+static void render_selbar(strbuf_t *sb, server_config_t *cfg, const http_request_t *req) {
+    bool can_del = (req->acct_perms & (ACCT_P_DELETE | ACCT_P_MKDIR)) && (cfg->allow_delete || cfg->allow_mkdir || cfg->delete_password[0] != 0);
     sb_append_str(sb, "<div class=\"selbar\" id=\"selBar\"><div class=\"selbar-inner\">"
                       "<span>已选 <b id=\"selCount\">0</b> 项</span>");
-    if (cfg->allow_download) {
+    if (req->acct_perms & ACCT_P_DOWNLOAD) {
         sb_append_str(sb, "<button class=\"btn btn-primary\" id=\"dlSelBtn\" onclick=\"batchDownload()\">下载所选</button>");
     }
     if (can_del) {
@@ -330,7 +330,7 @@ static void render_selbar(strbuf_t *sb, server_config_t *cfg) {
     sb_append_str(sb, "<button class=\"btn\" onclick=\"clearSel()\">取消选择</button></div></div>");
 }
 
-int render_directory_html(server_config_t *cfg, const resolved_path_t *dir_res, strbuf_t *out) {
+int render_directory_html(server_config_t *cfg, const http_request_t *req, const resolved_path_t *dir_res, strbuf_t *out) {
     fs_dir_t *dp = fs_opendir_utf8(dir_res->real_path);
 
     size_t cap = 128;
@@ -366,20 +366,20 @@ int render_directory_html(server_config_t *cfg, const resolved_path_t *dir_res, 
                        "onkeydown=\"if(event.key==='Enter')goSearch(false)\">"
                        "<button class=\"btn\" onclick=\"goSearch(false)\">&#128269; 搜本目录</button>"
                        "<button class=\"btn\" onclick=\"goSearch(true)\">搜全部</button>");
-    if (cfg->allow_mkdir) {
+    if (req->acct_perms & ACCT_P_MKDIR) {
         sb_append_str(out, "<button class=\"btn\" onclick=\"createSubDir()\">&#128193; 新建文件夹</button>");
     }
-    if (cfg->allow_upload) {
+    if (req->acct_perms & ACCT_P_UPLOAD) {
         sb_append_str(out,
             "<input type=\"file\" id=\"filePicker\" multiple style=\"display:none\" onchange=\"uploadSelected(this.files)\">"
             "<button class=\"btn btn-primary\" onclick=\"document.getElementById('filePicker').click()\">&#11014; 上传文件</button>");
     }
-    if (cfg->allow_power_control) {
+    if (req->acct_perms & ACCT_P_POWER) {
         sb_append_str(out,
             "<button class=\"btn btn-danger\" onclick=\"powerAction('restart')\">重启主机</button>"
             "<button class=\"btn btn-danger\" onclick=\"powerAction('shutdown')\">关闭主机</button>");
     }
-    if (cfg->allow_download) {
+    if (req->acct_perms & ACCT_P_DOWNLOAD) {
         sb_append_str(out, "<a class=\"btn\" href=\"");
         sb_append_url_encoded_path(out, dir_res->clean_vpath);
         sb_append_str(out, "?download=zip\">&#11015; 下载当前目录</a>");
@@ -462,7 +462,7 @@ int render_directory_html(server_config_t *cfg, const resolved_path_t *dir_res, 
             sb_append_str(out, "\" onclick=\"return openPreview(this)\">&#128196; ");
             sb_append_html_escaped(out, it->name);
             sb_append_str(out, "</a>");
-        } else if (cfg->allow_download) {
+        } else if (req->acct_perms & ACCT_P_DOWNLOAD) {
             sb_append_str(out, "<a class=\"fname\" href=\"");
             sb_append_url_encoded_path(out, item_vpath);
             sb_append_str(out, "?dl=1\">&#128196; ");
@@ -477,14 +477,14 @@ int render_directory_html(server_config_t *cfg, const resolved_path_t *dir_res, 
         sb_appendf(out, "</td><td class=\"meta\">%s</td><td class=\"meta hide-sm\">%s</td><td><div class=\"actions\">",
                    sz_str, tm_str);
 
-        if (cfg->allow_download) {
+        if (req->acct_perms & ACCT_P_DOWNLOAD) {
             sb_append_str(out, "<a class=\"btn\" href=\"");
             sb_append_url_encoded_path(out, item_vpath);
             sb_append_str(out, it->is_dir ? "?download=zip\">打包下载</a>" : "?dl=1\">下载</a>");
         }
         bool need_del_pass = (cfg->delete_password[0] != '\0');
-        bool can_del = (it->is_dir && (cfg->allow_mkdir || need_del_pass)) ||
-                       (!it->is_dir && (cfg->allow_delete || need_del_pass));
+        bool can_del = (it->is_dir && (req->acct_perms & ACCT_P_MKDIR) && (cfg->allow_mkdir || need_del_pass)) ||
+                       (!it->is_dir && (req->acct_perms & ACCT_P_DELETE) && (cfg->allow_delete || need_del_pass));
         if (can_del) {
             sb_append_str(out, "<button class=\"btn btn-danger\" data-target=\"");
             sb_append_html_escaped(out, item_vpath);
@@ -497,7 +497,7 @@ int render_directory_html(server_config_t *cfg, const resolved_path_t *dir_res, 
 
     free(items);
     sb_append_str(out, "</tbody></table></div>");
-    render_selbar(out, cfg);
+    render_selbar(out, cfg, req);
 
     /* Media Preview Modal */
     sb_append_str(out,
@@ -506,7 +506,7 @@ int render_directory_html(server_config_t *cfg, const resolved_path_t *dir_res, 
         "<button class=\"btn\" onclick=\"closePreview()\">关闭</button></div>"
         "<div class=\"modal-body\" id=\"pvBody\"></div></div></div>");
 
-    if (cfg->allow_power_control) {
+    if (req->acct_perms & ACCT_P_POWER) {
         sb_append_str(out,
             "<script>async function powerAction(action){"
             "const label=action==='restart'?'重启':'关机';"
@@ -632,7 +632,7 @@ int render_directory_html(server_config_t *cfg, const resolved_path_t *dir_res, 
     return 0;
 }
 
-int render_search_html(server_config_t *cfg, const char *base_vpath, const char *keyword,
+int render_search_html(server_config_t *cfg, const http_request_t *req, const char *base_vpath, const char *keyword,
                        const search_results_t *results, const char *err_msg, strbuf_t *out) {
     sb_init(out, 16384);
     append_html_head(out, "文件搜索");
@@ -738,7 +738,7 @@ int render_search_html(server_config_t *cfg, const char *base_vpath, const char 
                 sb_append_str(out, "<a class=\"fname\" href=\"");
                 sb_append_url_encoded_path(out, r->vpath);
                 sb_append_str(out, "\">&#128193; ");
-            } else if (cfg->allow_download) {
+            } else if (req->acct_perms & ACCT_P_DOWNLOAD) {
                 sb_append_str(out, "<a class=\"fname\" href=\"");
                 sb_append_url_encoded_path(out, r->vpath);
                 sb_append_str(out, "?dl=1\">&#128196; ");
@@ -746,7 +746,7 @@ int render_search_html(server_config_t *cfg, const char *base_vpath, const char 
                 sb_append_str(out, "<span class=\"fname\">&#128196; ");
             }
             sb_append_html_escaped(out, r->name);
-            sb_append_str(out, r->is_dir || cfg->allow_download ? "</a>" : "</span>");
+            sb_append_str(out, r->is_dir || (req->acct_perms & ACCT_P_DOWNLOAD) ? "</a>" : "</span>");
             sb_append_str(out, "</td><td class=\"meta hide-sm\">");
             sb_append_html_escaped(out, parent);
             sb_appendf(out, "</td><td class=\"meta\">%s</td><td class=\"meta hide-sm\">%s</td>"
@@ -755,18 +755,18 @@ int render_search_html(server_config_t *cfg, const char *base_vpath, const char 
                 sb_append_str(out, "<a class=\"btn\" href=\"");
                 sb_append_url_encoded_path(out, r->vpath);
                 sb_append_str(out, "\">进入</a>");
-                if (cfg->allow_download) {
+                if (req->acct_perms & ACCT_P_DOWNLOAD) {
                     sb_append_str(out, "<a class=\"btn\" href=\"");
                     sb_append_url_encoded_path(out, r->vpath);
                     sb_append_str(out, "?download=zip\">打包</a>");
                 }
-            } else if (cfg->allow_download) {
+            } else if (req->acct_perms & ACCT_P_DOWNLOAD) {
                 sb_append_str(out, "<a class=\"btn\" href=\"");
                 sb_append_url_encoded_path(out, r->vpath);
                 sb_append_str(out, "?dl=1\">下载</a>");
             }
-            bool can_del = (r->is_dir && (cfg->allow_mkdir || need_del_pass)) ||
-                           (!r->is_dir && (cfg->allow_delete || need_del_pass));
+            bool can_del = (r->is_dir && (req->acct_perms & ACCT_P_MKDIR) && (cfg->allow_mkdir || need_del_pass)) ||
+                           (!r->is_dir && (req->acct_perms & ACCT_P_DELETE) && (cfg->allow_delete || need_del_pass));
             if (can_del) {
                 sb_append_str(out, "<button class=\"btn btn-danger\" data-target=\"");
                 sb_append_html_escaped(out, r->vpath);
@@ -777,7 +777,7 @@ int render_search_html(server_config_t *cfg, const char *base_vpath, const char 
             sb_append_str(out, "</div></td></tr>");
         }
         sb_append_str(out, "</tbody></table></div>");
-        render_selbar(out, cfg);
+        render_selbar(out, cfg, req);
     }
 
     sb_append_str(out, "<script>\nconst REQUIRE_DEL_PASS = ");

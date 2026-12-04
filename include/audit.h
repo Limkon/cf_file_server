@@ -21,7 +21,7 @@ void audit_get_path(const server_config_t *cfg, char *out, size_t out_sz);
 
 /* op: e.g. "AUTH", "UPLOAD", "MKDIR", "DELETE", "POWER", "MOUNT", "ZIP".
  * detail/result: short free text; control characters are sanitized. */
-void audit_log(const server_config_t *cfg, const char *client_ip,
+void audit_log(const server_config_t *cfg, const char *client_ip, const char *user,
                const char *op, const char *detail, const char *result);
 
 #endif /* CFFS_AUDIT_H */

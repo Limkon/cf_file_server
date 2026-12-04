@@ -258,11 +258,16 @@ void auth_record_result(auth_channel_t channel, const char *client_ip,
     cffs_mutex_unlock(&g_auth_lock);
 }
 
-bool auth_check_request(const server_config_t *cfg, const http_request_t *req) {
-    if (!cfg) return false;
-    /* If password is empty, authentication is disabled */
-    if (cfg->password[0] == '\0') return true;
-    if (!req || req->auth_header[0] == '\0') return false;
+int auth_login(const server_config_t *cfg, const http_request_t *req,
+               char *user_out, size_t user_sz) {
+    if (user_out && user_sz > 0) user_out[0] = '\0';
+    if (!cfg) return AUTH_LOGIN_FAIL;
+    /* If main password is empty, authentication is disabled: everyone is main. */
+    if (cfg->password[0] == '\0') {
+        if (user_out && user_sz > 0) snprintf(user_out, user_sz, "%s", cfg->username);
+        return -1;
+    }
+    if (!req || req->auth_header[0] == '\0') return AUTH_LOGIN_FAIL;
 
     const char *h = req->auth_header;
     if (tolower((unsigned char)h[0]) != 'b' ||
@@ -271,7 +276,7 @@ bool auth_check_request(const server_config_t *cfg, const http_request_t *req) {
         tolower((unsigned char)h[3]) != 'i' ||
         tolower((unsigned char)h[4]) != 'c' ||
         !isspace((unsigned char)h[5])) {
-        return false;
+        return AUTH_LOGIN_FAIL;
     }
 
     const char *b64 = h + 6;
@@ -280,18 +285,52 @@ bool auth_check_request(const server_config_t *cfg, const http_request_t *req) {
     unsigned char decoded[512];
     size_t dlen = 0;
     if (base64_decode(b64, decoded, sizeof(decoded), &dlen) != 0) {
-        return false;
+        return AUTH_LOGIN_FAIL;
     }
 
     char *colon = strchr((char *)decoded, ':');
-    if (!colon) return false;
+    if (!colon) return AUTH_LOGIN_FAIL;
     *colon = '\0';
     const char *user = (const char *)decoded;
     const char *pass = colon + 1;
+    /* Report the attempted name even on failure (audit + brute-force). */
+    if (user_out && user_sz > 0) snprintf(user_out, user_sz, "%s", user);
 
-    bool u_ok = constant_time_eq(user, cfg->username);
-    bool p_ok = constant_time_eq(pass, cfg->password);
-    return u_ok && p_ok;
+    /* Main account wins (an extra account shadowing it can never log in). */
+    if (constant_time_eq(user, cfg->username) && constant_time_eq(pass, cfg->password)) {
+        if (user_out && user_sz > 0) snprintf(user_out, user_sz, "%s", cfg->username);
+        return -1;
+    }
+    for (int i = 0; i < cfg->account_count; i++) {
+        const account_entry_t *a = &cfg->accounts[i];
+        if (!a->active) continue;
+        if (a->password[0] == '\0') continue; /* must set a password first */
+        if (strcmp(user, a->username) == 0 && constant_time_eq(pass, a->password)) {
+            if (user_out && user_sz > 0) snprintf(user_out, user_sz, "%s", a->username);
+            return i;
+        }
+    }
+    return AUTH_LOGIN_FAIL;
+}
+
+unsigned auth_effective_perms(const server_config_t *cfg, int account_idx) {
+    if (!cfg) return 0;
+    unsigned g = 0;
+    if (cfg->allow_download) g |= ACCT_P_DOWNLOAD;
+    if (cfg->allow_upload) g |= ACCT_P_UPLOAD;
+    if (cfg->allow_mkdir) g |= ACCT_P_MKDIR;
+    if (cfg->allow_delete) g |= ACCT_P_DELETE;
+    if (cfg->allow_power_control) g |= ACCT_P_POWER;
+    bool pass_delete = (cfg->delete_password[0] != '\0');
+    if (account_idx < 0) {
+        /* Main account: globals rule; delete_password bypasses delete switches. */
+        if (pass_delete) g |= (ACCT_P_DELETE | ACCT_P_MKDIR);
+        return g;
+    }
+    if (account_idx >= cfg->account_count) return 0;
+    unsigned eff = cfg->accounts[account_idx].perms & g;
+    if (pass_delete) eff |= (cfg->accounts[account_idx].perms & (ACCT_P_DELETE | ACCT_P_MKDIR));
+    return eff;
 }
 
 int auth_send_challenge(sock_t client) {
