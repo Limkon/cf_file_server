@@ -254,11 +254,16 @@ int render_virtual_root_html(server_config_t *cfg, strbuf_t *out) {
             "</script>");
     }
     if (cfg->allow_power_control) {
+        sb_append_str(out, "<script>\nconst REQUIRE_POWER_PASS = ");
+        sb_append_str(out, (cfg->power_password[0] != '\0') ? "true" : "false");
         sb_append_str(out,
-            "<script>async function powerAction(action){"
+            ";\n"
+            "async function powerAction(action){"
             "var label=action==='restart'?'重启':'关机';"
             "if(!confirm('确定要远程'+label+'这台主机吗？操作将在 5 秒后执行。'))return;"
-            "var r=await fetch('/api/power?action='+action,{method:'POST',headers:{'X-CFFS-Power-Confirm':'power-control'}});"
+            "var headers={'X-CFFS-Power-Confirm':'power-control'};"
+            "if(REQUIRE_POWER_PASS){var p=prompt('请输入关机密码:');if(p===null)return;headers['X-CFFS-Power-Password']=p;}"
+            "var r=await fetch('/api/power?action='+action,{method:'POST',headers:headers});"
             "var j=await r.json();if(!j.ok){alert(j.error||'操作失败');return;}"
             "alert('命令已提交，主机将在 5 秒后'+label+'。');}"
             "</script>");
@@ -506,7 +511,9 @@ int render_directory_html(server_config_t *cfg, const resolved_path_t *dir_res, 
             "<script>async function powerAction(action){"
             "const label=action==='restart'?'重启':'关机';"
             "if(!confirm('确定要远程'+label+'这台主机吗？操作将在 5 秒后执行。'))return;"
-            "const r=await fetch('/api/power?action='+action,{method:'POST',headers:{'X-CFFS-Power-Confirm':'power-control'}});"
+            "const headers={'X-CFFS-Power-Confirm':'power-control'};"
+            "if(REQUIRE_POWER_PASS){const p=prompt('请输入关机密码:');if(p===null)return;headers['X-CFFS-Power-Password']=p;}"
+            "const r=await fetch('/api/power?action='+action,{method:'POST',headers:headers});"
             "const j=await r.json();if(!j.ok){alert(j.error||'操作失败');return;}"
             "alert('命令已提交，主机将在 5 秒后'+label+'。');}"
             "</script>");
@@ -517,6 +524,8 @@ int render_directory_html(server_config_t *cfg, const resolved_path_t *dir_res, 
     sb_append_json_escaped(out, dir_res->clean_vpath);
     sb_append_str(out, "\";\nconst REQUIRE_DEL_PASS = ");
     sb_append_str(out, (cfg->delete_password[0] != '\0') ? "true" : "false");
+    sb_append_str(out, ";\nconst REQUIRE_POWER_PASS = ");
+    sb_append_str(out, (cfg->power_password[0] != '\0') ? "true" : "false");
     sb_append_str(out,
         ";\n"
         "function filterRows(){\n"
@@ -773,6 +782,8 @@ int render_search_html(server_config_t *cfg, const char *base_vpath, const char 
 
     sb_append_str(out, "<script>\nconst REQUIRE_DEL_PASS = ");
     sb_append_str(out, (cfg->delete_password[0] != '\0') ? "true" : "false");
+    sb_append_str(out, ";\nconst REQUIRE_POWER_PASS = ");
+    sb_append_str(out, (cfg->power_password[0] != '\0') ? "true" : "false");
     sb_append_str(out,
         ";\n"
         "function goSearch(){\n"

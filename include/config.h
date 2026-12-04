@@ -22,6 +22,9 @@ typedef struct {
     /* Delete password: when non-empty, deletion is enabled but requires this
      * password on every /api/delete call (header X-CFFS-Delete-Password). */
     char delete_password[128];
+    /* Power password: when non-empty, every /api/power call (shutdown or
+     * restart) must provide this password (header X-CFFS-Power-Password). */
+    char power_password[128];
     bool allow_upload;
     bool allow_download;
     bool allow_mkdir;
