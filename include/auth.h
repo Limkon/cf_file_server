@@ -12,6 +12,10 @@ int auth_send_challenge(sock_t client);
  * operation must provide the matching password. */
 bool auth_check_delete_password(const server_config_t *cfg, const char *provided);
 
+/* Power password: when cfg->power_password is non-empty, every power
+ * operation (shutdown or restart) must provide the matching password. */
+bool auth_check_power_password(const server_config_t *cfg, const char *provided);
+
 /* ---- Login brute-force protection (per source IP) ----
  * Policy: 3 consecutive failures -> block 10 min; after expiry a single
  * further failure -> block 30 min; then a single failure -> block 60 min

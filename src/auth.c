@@ -49,6 +49,13 @@ bool auth_check_delete_password(const server_config_t *cfg, const char *provided
     return constant_time_eq(provided, cfg->delete_password);
 }
 
+bool auth_check_power_password(const server_config_t *cfg, const char *provided) {
+    if (!cfg) return false;
+    if (cfg->power_password[0] == '\0') return true;
+    if (!provided) return false;
+    return constant_time_eq(provided, cfg->power_password);
+}
+
 static bool is_loopback_peer(const char *peer_ip) {
     if (!peer_ip || *peer_ip == '\0') return false;
     if (strncmp(peer_ip, "127.", 4) == 0) return true;

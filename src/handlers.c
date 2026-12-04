@@ -575,6 +575,20 @@ static void handle_api_power(server_config_t *cfg, sock_t client, const http_req
         send_json_err(client, 403, "缺少电源操作确认标记");
         return;
     }
+    /* Power password: when configured, shutdown and restart both require it
+     * (header preferred, query fallback). */
+    if (cfg->power_password[0] != '\0') {
+        char provided[256] = {0};
+        if (req->power_pass_header[0] != '\0') {
+            snprintf(provided, sizeof(provided), "%s", req->power_pass_header);
+        } else {
+            query_get_param(req->query, "powerpass", provided, sizeof(provided));
+        }
+        if (!auth_check_power_password(cfg, provided)) {
+            send_json_err(client, 403, "关机密码错误或未提供，拒绝执行");
+            return;
+        }
+    }
     char action[32] = {0};
     if (query_get_param(req->query, "action", action, sizeof(action)) != 0) {
         send_json_err(client, 400, "缺少 action 参数");

@@ -14,6 +14,7 @@ void config_init_defaults(server_config_t *cfg) {
     snprintf(cfg->username, sizeof(cfg->username), "admin");
     snprintf(cfg->password, sizeof(cfg->password), "admin123456");
     cfg->delete_password[0] = '\0';
+    cfg->power_password[0] = '\0';
     cfg->allow_upload = true;
     cfg->allow_download = true;
     cfg->allow_mkdir = true;
@@ -142,7 +143,9 @@ int config_save(server_config_t *cfg) {
         "username = %s\n"
         "password = %s\n"
         "# 删除密码：留空表示不启用；设置后将开启删除功能，但每次删除都必须输入该密码\n"
-        "delete_password = %s\n\n"
+        "delete_password = %s\n"
+        "# 关机密码：留空表示不启用；设置后关机/重启都必须输入该密码\n"
+        "power_password = %s\n\n"
         "# 功能开关 (1 = 开启, 0 = 关闭)\n"
         "allow_upload = %d\n"
         "allow_download = %d\n"
@@ -170,6 +173,7 @@ int config_save(server_config_t *cfg) {
         cfg->username,
         cfg->password,
         cfg->delete_password,
+        cfg->power_password,
         cfg->allow_upload ? 1 : 0,
         cfg->allow_download ? 1 : 0,
         cfg->allow_mkdir ? 1 : 0,
@@ -261,6 +265,8 @@ int config_load_or_create(server_config_t *cfg, const char *path) {
                 snprintf(cfg->password, sizeof(cfg->password), "%s", val);
             } else if (strcmp(key, "delete_password") == 0) {
                 snprintf(cfg->delete_password, sizeof(cfg->delete_password), "%s", val);
+            } else if (strcmp(key, "power_password") == 0) {
+                snprintf(cfg->power_password, sizeof(cfg->power_password), "%s", val);
             } else if (strcmp(key, "allow_upload") == 0) {
                 cfg->allow_upload = parse_bool(val);
             } else if (strcmp(key, "allow_download") == 0) {

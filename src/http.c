@@ -117,6 +117,8 @@ int http_read_request_headers(sock_t client, http_request_t *req) {
             snprintf(req->power_confirm_header, sizeof(req->power_confirm_header), "%s", hval);
         } else if (strncasecmp_c(hname, "X-CFFS-Delete-Password", 22) == 0) {
             snprintf(req->delete_pass_header, sizeof(req->delete_pass_header), "%s", hval);
+        } else if (strncasecmp_c(hname, "X-CFFS-Power-Password", 21) == 0) {
+            snprintf(req->power_pass_header, sizeof(req->power_pass_header), "%s", hval);
         } else if (strncasecmp_c(hname, "CF-Connecting-IP", 16) == 0) {
             snprintf(req->cf_connecting_ip, sizeof(req->cf_connecting_ip), "%s", hval);
         } else if (strncasecmp_c(hname, "X-Forwarded-For", 15) == 0) {

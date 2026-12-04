@@ -17,6 +17,7 @@ typedef struct {
     char range_header[256];
     char power_confirm_header[64];
     char delete_pass_header[256];
+    char power_pass_header[256];
     /* Reverse-proxy client IP hints (Cloudflare Tunnel / cloudflared). */
     char cf_connecting_ip[128];
     char x_forwarded_for[512];
