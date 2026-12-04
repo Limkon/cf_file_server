@@ -2,7 +2,34 @@
 #include "util.h"
 
 #include <ctype.h>
+#include <stdio.h>
 #include <string.h>
+#include <time.h>
+
+#define AUTH_MAX_TRACKED_IPS 256
+/* Idle reset: if a previously penalized source stays quiet for this long
+ * after its block expired, its escalation level returns to zero. */
+#define AUTH_IDLE_RESET_SEC (2 * 3600)
+
+typedef struct {
+    bool in_use;
+    char ip[128];
+    int fail_count;     /* consecutive failures at level 0 (up to 3) */
+    int block_level;    /* 0=none, 1=blocked 10min, 2=blocked 30min, 3=blocked 60min */
+    time_t block_until; /* 0 when not blocked */
+    time_t last_attempt;
+} auth_fail_entry_t;
+
+static auth_fail_entry_t g_auth_entries[AUTH_MAX_TRACKED_IPS];
+static cffs_mutex_t g_auth_lock;
+static bool g_auth_inited = false;
+
+void auth_bruteforce_init(void) {
+    if (g_auth_inited) return;
+    memset(g_auth_entries, 0, sizeof(g_auth_entries));
+    cffs_mutex_init(&g_auth_lock);
+    g_auth_inited = true;
+}
 
 static bool constant_time_eq(const char *a, const char *b) {
     size_t la = strlen(a);
@@ -13,6 +40,200 @@ static bool constant_time_eq(const char *a, const char *b) {
         diff |= (unsigned char)(a[i] ^ b[i]);
     }
     return diff == 0 && la == lb;
+}
+
+bool auth_check_delete_password(const server_config_t *cfg, const char *provided) {
+    if (!cfg) return false;
+    if (cfg->delete_password[0] == '\0') return true;
+    if (!provided) return false;
+    return constant_time_eq(provided, cfg->delete_password);
+}
+
+static bool is_loopback_peer(const char *peer_ip) {
+    if (!peer_ip || *peer_ip == '\0') return false;
+    if (strncmp(peer_ip, "127.", 4) == 0) return true;
+    if (strcmp(peer_ip, "::1") == 0) return true;
+    if (strcmp(peer_ip, "::ffff:127.0.0.1") == 0) return true;
+    return false;
+}
+
+static void copy_first_forwarded_ip(const char *xff, char *out, size_t out_sz) {
+    /* X-Forwarded-For: client, proxy1, proxy2 -> take the first entry. */
+    while (xff && *xff && isspace((unsigned char)*xff)) xff++;
+    size_t i = 0;
+    while (xff && *xff && *xff != ',' && i + 1 < out_sz) {
+        out[i++] = *xff++;
+    }
+    out[i] = '\0';
+    /* Trim trailing spaces. */
+    while (i > 0 && isspace((unsigned char)out[i - 1])) out[--i] = '\0';
+}
+
+void auth_get_client_ip(const http_request_t *req, const char *peer_ip,
+                        char *out, size_t out_sz) {
+    if (!out || out_sz == 0) return;
+    out[0] = '\0';
+
+    /* Only trust proxy headers when the TCP peer is local cloudflared. */
+    if (req && is_loopback_peer(peer_ip)) {
+        if (req->cf_connecting_ip[0] != '\0') {
+            snprintf(out, out_sz, "%s", req->cf_connecting_ip);
+            return;
+        }
+        if (req->x_forwarded_for[0] != '\0') {
+            copy_first_forwarded_ip(req->x_forwarded_for, out, out_sz);
+            if (out[0] != '\0') return;
+        }
+        if (req->x_real_ip[0] != '\0') {
+            snprintf(out, out_sz, "%s", req->x_real_ip);
+            return;
+        }
+    }
+
+    if (peer_ip && *peer_ip) {
+        snprintf(out, out_sz, "%s", peer_ip);
+    } else {
+        snprintf(out, out_sz, "unknown");
+    }
+}
+
+static auth_fail_entry_t *find_entry_locked(const char *client_ip) {
+    for (int i = 0; i < AUTH_MAX_TRACKED_IPS; i++) {
+        if (g_auth_entries[i].in_use && strcmp(g_auth_entries[i].ip, client_ip) == 0) {
+            return &g_auth_entries[i];
+        }
+    }
+    return NULL;
+}
+
+static auth_fail_entry_t *alloc_entry_locked(const char *client_ip) {
+    for (int i = 0; i < AUTH_MAX_TRACKED_IPS; i++) {
+        if (!g_auth_entries[i].in_use) {
+            auth_fail_entry_t *e = &g_auth_entries[i];
+            memset(e, 0, sizeof(*e));
+            e->in_use = true;
+            snprintf(e->ip, sizeof(e->ip), "%s", client_ip);
+            return e;
+        }
+    }
+    /* Table full: evict the stalest non-blocked entry, else the stalest one. */
+    time_t now = time(NULL);
+    auth_fail_entry_t *victim = NULL;
+    for (int pass = 0; pass < 2 && !victim; pass++) {
+        time_t oldest = now + 1;
+        for (int i = 0; i < AUTH_MAX_TRACKED_IPS; i++) {
+            auth_fail_entry_t *e = &g_auth_entries[i];
+            if (pass == 0 && e->block_until > now) continue; /* keep blocked ones first */
+            if (e->last_attempt < oldest) {
+                oldest = e->last_attempt;
+                victim = e;
+            }
+        }
+    }
+    if (victim) {
+        memset(victim, 0, sizeof(*victim));
+        victim->in_use = true;
+        snprintf(victim->ip, sizeof(victim->ip), "%s", client_ip);
+    }
+    return victim;
+}
+
+static void maybe_idle_reset_locked(auth_fail_entry_t *e, time_t now) {
+    if (e->block_level > 0 && e->block_until > 0 && now >= e->block_until &&
+        (now - e->last_attempt) > AUTH_IDLE_RESET_SEC) {
+        e->block_level = 0;
+        e->fail_count = 0;
+        e->block_until = 0;
+    }
+    /* Also reset a level-0 fail streak that went quiet for a long time. */
+    if (e->block_level == 0 && e->fail_count > 0 &&
+        (now - e->last_attempt) > AUTH_IDLE_RESET_SEC) {
+        e->fail_count = 0;
+    }
+}
+
+bool auth_is_blocked(const char *client_ip, long *retry_after_sec) {
+    if (!g_auth_inited || !client_ip || *client_ip == '\0') return false;
+    time_t now = time(NULL);
+    bool blocked = false;
+    long remain = 0;
+
+    cffs_mutex_lock(&g_auth_lock);
+    auth_fail_entry_t *e = find_entry_locked(client_ip);
+    if (e) {
+        maybe_idle_reset_locked(e, now);
+        if (e->block_until > now) {
+            blocked = true;
+            remain = (long)(e->block_until - now);
+        }
+    }
+    cffs_mutex_unlock(&g_auth_lock);
+
+    if (retry_after_sec) *retry_after_sec = remain;
+    return blocked;
+}
+
+void auth_record_result(const char *client_ip, bool success, bool had_credentials) {
+    if (!g_auth_inited || !client_ip || *client_ip == '\0') return;
+    if (success) {
+        cffs_mutex_lock(&g_auth_lock);
+        auth_fail_entry_t *e = find_entry_locked(client_ip);
+        if (e) {
+            e->fail_count = 0;
+            e->block_level = 0;
+            e->block_until = 0;
+            e->last_attempt = time(NULL);
+        }
+        cffs_mutex_unlock(&g_auth_lock);
+        return;
+    }
+    /* Failures without credentials (plain anonymous probe) do not count. */
+    if (!had_credentials) return;
+
+    time_t now = time(NULL);
+    cffs_mutex_lock(&g_auth_lock);
+    auth_fail_entry_t *e = find_entry_locked(client_ip);
+    if (!e) {
+        e = alloc_entry_locked(client_ip);
+        if (!e) {
+            cffs_mutex_unlock(&g_auth_lock);
+            return;
+        }
+    }
+    /* Already blocked: the request was rejected before password check, keep
+     * the existing block untouched (do not extend it on every probe). */
+    if (e->block_until > now) {
+        cffs_mutex_unlock(&g_auth_lock);
+        return;
+    }
+    maybe_idle_reset_locked(e, now);
+    e->last_attempt = now;
+
+    if (e->block_level == 0) {
+        e->fail_count++;
+        if (e->fail_count >= 3) {
+            e->block_until = now + 10 * 60;
+            e->block_level = 1;
+            e->fail_count = 0;
+            printf("[安全] 来源 %s 连续密码错误 3 次，已封禁 10 分钟\n", e->ip);
+            fflush(stdout);
+        }
+    } else if (e->block_level == 1) {
+        e->block_until = now + 30 * 60;
+        e->block_level = 2;
+        printf("[安全] 来源 %s 解封后再次密码错误，已封禁 30 分钟\n", e->ip);
+        fflush(stdout);
+    } else if (e->block_level == 2) {
+        e->block_until = now + 60 * 60;
+        e->block_level = 3;
+        printf("[安全] 来源 %s 多次密码错误，已封禁 60 分钟\n", e->ip);
+        fflush(stdout);
+    } else {
+        e->block_until = now + 60 * 60;
+        printf("[安全] 来源 %s 多次密码错误，继续封禁 60 分钟\n", e->ip);
+        fflush(stdout);
+    }
+    cffs_mutex_unlock(&g_auth_lock);
 }
 
 bool auth_check_request(const server_config_t *cfg, const http_request_t *req) {
@@ -62,4 +283,16 @@ int auth_send_challenge(sock_t client) {
         body,
         strlen(body)
     );
+}
+
+int auth_send_blocked(sock_t client, long retry_after_sec) {
+    if (retry_after_sec < 1) retry_after_sec = 1;
+    long minutes = (retry_after_sec + 59) / 60;
+    char body[256];
+    snprintf(body, sizeof(body),
+             "密码错误次数过多，该来源已被临时封禁约 %ld 分钟，请稍后再试。",
+             minutes);
+    char extra[128];
+    snprintf(extra, sizeof(extra), "Retry-After: %ld\r\n", retry_after_sec);
+    return http_send_error_with_extra(client, 429, "Too Many Requests", body, extra);
 }

@@ -3,7 +3,7 @@ chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
 
-set "SRCS=src\platform.c src\util.c src\config.c src\path_guard.c src\http.c src\auth.c src\render.c src\handlers.c src\server.c src\win_service.c src\zip_archive.c src\win_ui.c src\main.c"
+set "SRCS=src\platform.c src\util.c src\config.c src\path_guard.c src\http.c src\auth.c src\search.c src\render.c src\handlers.c src\server.c src\win_service.c src\zip_archive.c src\win_ui.c src\main.c"
 
 where gcc >nul 2>&1
 if %errorlevel% equ 0 (

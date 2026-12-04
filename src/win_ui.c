@@ -13,6 +13,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* 兼容极老 SDK：NOTIFYICON_VERSION_4 未定义时兜底 */
+#ifndef NOTIFYICON_VERSION_4
+#define NOTIFYICON_VERSION_4 4
+#endif
+
 #define APP_CLASS L"CFFileServerWindow"
 #define APP_TITLE L"私有文件服务助手"
 #define WM_TRAY (WM_APP + 1)
@@ -24,6 +29,7 @@
 #define ID_HIDE 203
 #define ID_EXIT 204
 #define ID_SHOW 205
+#define ID_QUIT 206
 #define ID_BIND 300
 #define ID_PORT 301
 #define ID_TITLE 302
@@ -47,6 +53,7 @@
 #define ID_SERVICE_REMOVE 320
 #define ID_DOWNLOAD 321
 #define ID_HIDE_ON_STARTUP 322
+#define ID_DELPASS 323
 
 static server_config_t g_cfg;
 static HWND g_hwnd;
@@ -136,6 +143,7 @@ static bool register_hotkey_from_ui(void) {
 
 static void show_window(void) {
     ShowWindow(g_hwnd, SW_SHOW);
+    ShowWindow(g_hwnd, SW_RESTORE);
     SetForegroundWindow(g_hwnd);
 }
 
@@ -156,7 +164,16 @@ static void add_tray(void) {
     g_tray.uCallbackMessage = WM_TRAY;
     g_tray.hIcon = LoadIconW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(IDI_APPICON));
     wcscpy(g_tray.szTip, L"私有文件服务助手");
-    g_tray_added = Shell_NotifyIconW(NIM_ADD, &g_tray) != FALSE;
+    /* 清理可能残留的幽灵图标（异常退出时） */
+    Shell_NotifyIconW(NIM_DELETE, &g_tray);
+    if (Shell_NotifyIconW(NIM_ADD, &g_tray)) {
+        /* 启用 v4 行为，确保单击/双击等鼠标消息回调正常 */
+        g_tray.uVersion = NOTIFYICON_VERSION_4;
+        Shell_NotifyIconW(NIM_SETVERSION, &g_tray);
+        g_tray_added = true;
+    } else {
+        g_tray_added = false;
+    }
 }
 
 static void open_browser(void) {
@@ -169,6 +186,14 @@ static void open_config(void) {
     wchar_t path[CFFS_MAX_PATH];
     utf8_to_wide(g_cfg.config_file, path, CFFS_MAX_PATH);
     ShellExecuteW(g_hwnd, L"open", L"notepad.exe", path, NULL, SW_SHOWNORMAL);
+}
+
+static void confirm_and_exit(void) {
+    const wchar_t *msg = g_server_owned_by_service
+        ? L"桌面程序仅提供配置管理，Windows 服务将继续运行。\n确定退出桌面程序吗？"
+        : L"退出后文件服务将停止，远程设备将无法访问。\n确定退出程序吗？";
+    if (MessageBoxW(g_hwnd, msg, APP_TITLE, MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+    DestroyWindow(g_hwnd);
 }
 
 static void save_settings(void) {
@@ -184,6 +209,7 @@ static void save_settings(void) {
     get_text(ID_TITLE, g_cfg.title, sizeof(g_cfg.title));
     get_text(ID_USER, g_cfg.username, sizeof(g_cfg.username));
     get_text(ID_PASS, g_cfg.password, sizeof(g_cfg.password));
+    get_text(ID_DELPASS, g_cfg.delete_password, sizeof(g_cfg.delete_password));
     g_cfg.allow_upload = IsDlgButtonChecked(g_hwnd, ID_UPLOAD) == BST_CHECKED;
     g_cfg.allow_download = IsDlgButtonChecked(g_hwnd, ID_DOWNLOAD) == BST_CHECKED;
     g_cfg.allow_mkdir = IsDlgButtonChecked(g_hwnd, ID_MKDIR) == BST_CHECKED;
@@ -247,29 +273,30 @@ static void create_controls(void) {
     label(L"页面标题:", 20, 58, 80); control(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL, 105, 54, 315, 24, ID_TITLE);
     label(L"登录账号:", 20, 94, 80); control(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL, 105, 90, 315, 24, ID_USER);
     label(L"登录密码:", 20, 130, 80); control(L"EDIT", L"", WS_BORDER | ES_PASSWORD | ES_AUTOHSCROLL, 105, 126, 315, 24, ID_PASS);
+    label(L"删除密码:", 20, 166, 80); control(L"EDIT", L"", WS_BORDER | ES_PASSWORD | ES_AUTOHSCROLL, 105, 162, 315, 24, ID_DELPASS);
 
-    label(L"功能权限:", 20, 174, 80);
-    control(L"BUTTON", L"上传", BS_AUTOCHECKBOX, 105, 170, 50, 24, ID_UPLOAD);
-    control(L"BUTTON", L"下载", BS_AUTOCHECKBOX, 155, 170, 50, 24, ID_DOWNLOAD);
-    control(L"BUTTON", L"新建/移除目录", BS_AUTOCHECKBOX, 205, 170, 110, 24, ID_MKDIR);
-    control(L"BUTTON", L"删除", BS_AUTOCHECKBOX, 315, 170, 50, 24, ID_DELETE);
-    control(L"BUTTON", L"网页挂载", BS_AUTOCHECKBOX, 365, 170, 70, 24, ID_WEBMOUNT);
-    label(L"远程控制:", 20, 210, 80);
-    control(L"BUTTON", L"允许关机 / 重启", BS_AUTOCHECKBOX, 105, 206, 145, 24, ID_POWER);
-    label(L"系统服务:", 20, 246, 80);
-    control(L"STATIC", L"未安装", SS_CENTERIMAGE, 105, 242, 145, 24, ID_SERVICE_STATUS);
-    control(L"BUTTON", L"安装", 0, 260, 240, 75, 26, ID_SERVICE_INSTALL);
-    control(L"BUTTON", L"卸载", 0, 345, 240, 75, 26, ID_SERVICE_REMOVE);
-    control(L"BUTTON", L"开机启动", BS_AUTOCHECKBOX, 20, 278, 100, 24, ID_STARTUP);
-    control(L"BUTTON", L"启动时隐藏界面", BS_AUTOCHECKBOX, 135, 278, 145, 24, ID_HIDE_ON_STARTUP);
-    control(L"BUTTON", L"显示托盘图标", BS_AUTOCHECKBOX, 295, 278, 125, 24, ID_TRAY);
+    label(L"功能权限:", 20, 210, 80);
+    control(L"BUTTON", L"上传", BS_AUTOCHECKBOX, 105, 206, 50, 24, ID_UPLOAD);
+    control(L"BUTTON", L"下载", BS_AUTOCHECKBOX, 155, 206, 50, 24, ID_DOWNLOAD);
+    control(L"BUTTON", L"新建/移除目录", BS_AUTOCHECKBOX, 205, 206, 110, 24, ID_MKDIR);
+    control(L"BUTTON", L"删除", BS_AUTOCHECKBOX, 315, 206, 50, 24, ID_DELETE);
+    control(L"BUTTON", L"网页挂载", BS_AUTOCHECKBOX, 365, 206, 70, 24, ID_WEBMOUNT);
+    label(L"远程控制:", 20, 246, 80);
+    control(L"BUTTON", L"允许关机 / 重启", BS_AUTOCHECKBOX, 105, 242, 145, 24, ID_POWER);
+    label(L"系统服务:", 20, 282, 80);
+    control(L"STATIC", L"未安装", SS_CENTERIMAGE, 105, 278, 145, 24, ID_SERVICE_STATUS);
+    control(L"BUTTON", L"安装", 0, 260, 276, 75, 26, ID_SERVICE_INSTALL);
+    control(L"BUTTON", L"卸载", 0, 345, 276, 75, 26, ID_SERVICE_REMOVE);
+    control(L"BUTTON", L"开机启动", BS_AUTOCHECKBOX, 20, 314, 100, 24, ID_STARTUP);
+    control(L"BUTTON", L"启动时隐藏界面", BS_AUTOCHECKBOX, 135, 314, 145, 24, ID_HIDE_ON_STARTUP);
+    control(L"BUTTON", L"显示托盘图标", BS_AUTOCHECKBOX, 295, 314, 125, 24, ID_TRAY);
 
-    label(L"界面快捷键:", 20, 318, 80);
-    control(L"BUTTON", L"Ctrl", BS_AUTOCHECKBOX, 105, 314, 55, 24, ID_CTRL);
-    control(L"BUTTON", L"Alt", BS_AUTOCHECKBOX, 160, 314, 50, 24, ID_ALT);
-    control(L"BUTTON", L"Shift", BS_AUTOCHECKBOX, 210, 314, 60, 24, ID_SHIFT);
-    control(L"BUTTON", L"Win", BS_AUTOCHECKBOX, 270, 314, 60, 24, ID_WIN);
-    HWND combo = control(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 330, 312, 90, 200, ID_KEY);
+    label(L"界面快捷键:", 20, 354, 80);
+    control(L"BUTTON", L"Ctrl", BS_AUTOCHECKBOX, 105, 350, 55, 24, ID_CTRL);
+    control(L"BUTTON", L"Alt", BS_AUTOCHECKBOX, 160, 350, 50, 24, ID_ALT);
+    control(L"BUTTON", L"Shift", BS_AUTOCHECKBOX, 210, 350, 60, 24, ID_SHIFT);
+    control(L"BUTTON", L"Win", BS_AUTOCHECKBOX, 270, 350, 60, 24, ID_WIN);
+    HWND combo = control(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_VSCROLL, 330, 348, 90, 200, ID_KEY);
     for (int c = 'A'; c <= 'Z'; c++) {
         wchar_t s[2] = {(wchar_t)c, 0};
         int i = (int)SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)s);
@@ -284,18 +311,20 @@ static void create_controls(void) {
     }
     if (SendMessageW(combo, CB_GETCURSEL, 0, 0) == CB_ERR) SendMessageW(combo, CB_SETCURSEL, 5, 0);
 
-    control(L"BUTTON", L"保存设置", BS_DEFPUSHBUTTON, 20, 366, 95, 30, ID_SAVE);
-    control(L"BUTTON", L"打开服务", 0, 122, 366, 95, 30, ID_BROWSER);
-    control(L"BUTTON", L"高级设置", 0, 224, 366, 95, 30, ID_CONFIG);
-    control(L"BUTTON", L"隐藏后台", 0, 326, 366, 95, 30, ID_HIDE);
-    control(L"STATIC", L"服务状态：正在后台运行\r\n操作提示：关闭主界面只会隐藏程序。\r\n恢复界面：双击托盘图标或按界面快捷键。",
-            WS_BORDER | SS_LEFT | SS_NOPREFIX, 20, 413, 401, 68, ID_STATUS);
+    control(L"BUTTON", L"保存设置", BS_DEFPUSHBUTTON, 20, 402, 77, 30, ID_SAVE);
+    control(L"BUTTON", L"打开服务", 0, 105, 402, 77, 30, ID_BROWSER);
+    control(L"BUTTON", L"高级设置", 0, 190, 402, 77, 30, ID_CONFIG);
+    control(L"BUTTON", L"隐藏后台", 0, 275, 402, 77, 30, ID_HIDE);
+    control(L"BUTTON", L"退出程序", 0, 360, 402, 77, 30, ID_QUIT);
+    control(L"STATIC", L"服务状态：正在后台运行\r\n操作提示：关闭主界面只会隐藏程序。\r\n恢复界面：单击/双击托盘图标或按界面快捷键。",
+            WS_BORDER | SS_LEFT | SS_NOPREFIX, 20, 449, 417, 68, ID_STATUS);
 
     apply_system_font();
 
     set_text(ID_BIND, g_cfg.bind_addr);
     char port[16]; snprintf(port, sizeof(port), "%d", g_cfg.port); set_text(ID_PORT, port);
     set_text(ID_TITLE, g_cfg.title); set_text(ID_USER, g_cfg.username); set_text(ID_PASS, g_cfg.password);
+    set_text(ID_DELPASS, g_cfg.delete_password);
     CheckDlgButton(g_hwnd, ID_UPLOAD, g_cfg.allow_upload ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_hwnd, ID_DOWNLOAD, g_cfg.allow_download ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_hwnd, ID_MKDIR, g_cfg.allow_mkdir ? BST_CHECKED : BST_UNCHECKED);
@@ -303,6 +332,7 @@ static void create_controls(void) {
     CheckDlgButton(g_hwnd, ID_WEBMOUNT, g_cfg.allow_web_mount ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_hwnd, ID_POWER, g_cfg.allow_power_control ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_hwnd, ID_STARTUP, g_cfg.start_with_windows ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_hwnd, ID_HIDE_ON_STARTUP, g_cfg.hide_on_startup ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_hwnd, ID_TRAY, g_cfg.show_tray_icon ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_hwnd, ID_CTRL, (g_cfg.hotkey_modifiers & MOD_CONTROL) ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_hwnd, ID_ALT, (g_cfg.hotkey_modifiers & MOD_ALT) ? BST_CHECKED : BST_UNCHECKED);
@@ -310,8 +340,8 @@ static void create_controls(void) {
     CheckDlgButton(g_hwnd, ID_WIN, (g_cfg.hotkey_modifiers & MOD_WIN) ? BST_CHECKED : BST_UNCHECKED);
     update_service_status();
     SetDlgItemTextW(g_hwnd, ID_STATUS, g_server_owned_by_service
-        ? L"服务状态：Windows 服务正在运行\r\n桌面程序：仅提供配置管理，不重复监听端口。\r\n恢复界面：双击托盘图标或按界面快捷键。"
-        : L"服务状态：桌面程序正在后台运行\r\n操作提示：关闭主界面只会隐藏程序。\r\n恢复界面：双击托盘图标或按界面快捷键。");
+        ? L"服务状态：Windows 服务正在运行\r\n桌面程序：仅提供配置管理，不重复监听端口。\r\n恢复界面：单击/双击托盘图标或按界面快捷键。"
+        : L"服务状态：桌面程序正在后台运行\r\n操作提示：关闭主界面只会隐藏程序。\r\n恢复界面：单击/双击托盘图标或按界面快捷键。");
 
 }
 
@@ -325,6 +355,7 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 case ID_BROWSER: open_browser(); break;
                 case ID_CONFIG: open_config(); break;
                 case ID_HIDE: ShowWindow(hwnd, SW_HIDE); break;
+                case ID_QUIT: confirm_and_exit(); break;
                 case ID_SHOW: show_window(); break;
                 case ID_SERVICE_INSTALL: service_action(true); break;
                 case ID_SERVICE_REMOVE: service_action(false); break;
@@ -334,9 +365,12 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_HOTKEY:
             if (wp == HOTKEY_ID) { if (IsWindowVisible(hwnd)) ShowWindow(hwnd, SW_HIDE); else show_window(); }
             return 0;
-        case WM_TRAY:
-            if (lp == WM_LBUTTONDBLCLK) show_window();
-            if (lp == WM_RBUTTONUP) {
+        case WM_TRAY: {
+            /* 取低 16 位，兼容 Win7 的 v0 回调格式；单击或双击托盘图标均呼出主界面 */
+            UINT evt = LOWORD(lp);
+            if (evt == WM_LBUTTONDBLCLK || evt == WM_LBUTTONDOWN) {
+                show_window();
+            } else if (evt == WM_RBUTTONUP || evt == WM_CONTEXTMENU) {
                 HMENU menu = CreatePopupMenu();
                 AppendMenuW(menu, MF_STRING, ID_SHOW, L"显示主界面");
                 AppendMenuW(menu, MF_STRING, ID_BROWSER, L"打开服务");
@@ -344,9 +378,11 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 AppendMenuW(menu, MF_STRING, ID_EXIT, L"退出");
                 POINT p; GetCursorPos(&p); SetForegroundWindow(hwnd);
                 TrackPopupMenu(menu, TPM_RIGHTBUTTON, p.x, p.y, 0, hwnd, NULL);
+                PostMessageW(hwnd, WM_NULL, 0, 0); /* 防菜单卡死 */
                 DestroyMenu(menu);
             }
             return 0;
+        }
         case WM_CLOSE: ShowWindow(hwnd, SW_HIDE); return 0;
         case WM_DESTROY:
             UnregisterHotKey(hwnd, HOTKEY_ID);
@@ -387,7 +423,7 @@ int win_ui_run(void) {
     wc.hCursor = LoadCursorW(NULL, IDC_ARROW); wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
     RegisterClassW(&wc);
     g_hwnd = CreateWindowExW(0, APP_CLASS, APP_TITLE, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-                              CW_USEDEFAULT, CW_USEDEFAULT, 465, 551, NULL, NULL, wc.hInstance, NULL);
+                              CW_USEDEFAULT, CW_USEDEFAULT, 465, 587, NULL, NULL, wc.hInstance, NULL);
     if (!g_hwnd) return 1;
     create_controls(); add_tray();
     if (!register_hotkey_from_ui()) MessageBoxW(g_hwnd, L"默认快捷键被占用，请在配置窗口中修改。", APP_TITLE, MB_ICONWARNING);

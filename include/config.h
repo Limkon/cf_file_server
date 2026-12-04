@@ -19,6 +19,9 @@ typedef struct {
     char title[128];
     char username[128];
     char password[128];
+    /* Delete password: when non-empty, deletion is enabled but requires this
+     * password on every /api/delete call (header X-CFFS-Delete-Password). */
+    char delete_password[128];
     bool allow_upload;
     bool allow_download;
     bool allow_mkdir;
