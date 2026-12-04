@@ -598,6 +598,18 @@ static LRESULT CALLBACK acct_window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+/* Size the frame so the *client* area is exactly cx x cy: with a DPI-aware
+ * font the caption/border thickness varies, so hard-coding the outer size
+ * leaves either a clipped row or dead space on the right. */
+static void resize_window_to_client(HWND hwnd, int cx, int cy, BOOL has_menu) {
+    RECT rc = {0, 0, cx, cy};
+    DWORD style = (DWORD)GetWindowLongPtrW(hwnd, GWL_STYLE);
+    DWORD ex = (DWORD)GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    AdjustWindowRectEx(&rc, style, has_menu, ex);
+    SetWindowPos(hwnd, NULL, 0, 0, rc.right - rc.left, rc.bottom - rc.top,
+                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 static void open_accounts_window(void) {
     if (g_acct_hwnd) {
         ShowWindow(g_acct_hwnd, SW_SHOW);
@@ -622,34 +634,68 @@ static void open_accounts_window(void) {
                                   g_hwnd, NULL, GetModuleHandleW(NULL), NULL);
     if (!g_acct_hwnd) return;
 
-    /* Same grid as the main window: 20px margin, 84px label column, 24px rows. */
+    /* Same grid as the main window: 20px margin, 84px label column, 32px rows.
+     * The account list gets its own labelled frame so the empty area above the
+     * fields no longer looks like a gap. */
     const int ax = 20, alx = 104, aw = 412;
+    const int acw = aw + 16; /* 428: frames like the main window's */
+    int ay = 12;
+
+    acct_control(L"BUTTON", L"账号列表（选中后可在下方编辑）", BS_GROUPBOX,
+                 ax - 8, ay, acw, 168, 0);
     acct_control(L"LISTBOX", L"", WS_BORDER | LBS_NOTIFY | WS_VSCROLL | WS_TABSTOP,
-                 ax, 16, aw, 132, ID_ACCT_LIST);
-    acct_label(L"账号名:", ax, 162, 84);
-    acct_control(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, alx, 158, aw - 104, 24, ID_ACCT_NAME);
-    acct_label(L"密码:", ax, 196, 84);
-    acct_control(L"EDIT", L"", WS_BORDER | ES_PASSWORD | ES_AUTOHSCROLL | WS_TABSTOP, alx, 192, 200, 24, ID_ACCT_PASS);
-    acct_control(L"BUTTON", L"激活该账号", BS_AUTOCHECKBOX, alx + 212, 192, 120, 24, ID_ACCT_ACTIVE);
-    acct_label(L"权限:", ax, 232, 84);
-    acct_control(L"BUTTON", L"下载", BS_AUTOCHECKBOX, alx, 228, 62, 24, ID_ACCT_P_DOWNLOAD);
-    acct_control(L"BUTTON", L"上传", BS_AUTOCHECKBOX, alx + 68, 228, 62, 24, ID_ACCT_P_UPLOAD);
-    acct_control(L"BUTTON", L"新建目录", BS_AUTOCHECKBOX, alx + 136, 228, 96, 24, ID_ACCT_P_MKDIR);
-    acct_control(L"BUTTON", L"删除", BS_AUTOCHECKBOX, alx + 240, 228, 62, 24, ID_ACCT_P_DELETE);
-    acct_control(L"BUTTON", L"关机 / 重启", BS_AUTOCHECKBOX, alx + 308, 228, 110, 24, ID_ACCT_P_POWER);
-    acct_control(L"BUTTON", L"添加 / 更新", BS_DEFPUSHBUTTON, ax, 274, 100, 30, ID_ACCT_SAVE);
-    acct_control(L"BUTTON", L"删除选中", 0, ax + 110, 274, 100, 30, ID_ACCT_DELETE);
-    acct_control(L"BUTTON", L"关闭", 0, ax + 220, 274, 100, 30, ID_ACCT_CLOSE);
+                 ax, ay + 22, aw, 134, ID_ACCT_LIST);
+    ay += 168 + 14;
+
+    /* Account-info frame: caption + 4 rows on a 32px pitch + padding.
+     * Permission boxes are split over two rows so the widest control stays
+     * inside the frame (five in one row needed 410px, only 336 available). */
+    const int info_y = ay;
+    const int info_h = 22 + 32 * 4 + 8;
+    acct_control(L"BUTTON", L"账号信息", BS_GROUPBOX, ax - 8, info_y, acw, info_h, 0);
+
+    const int row1 = info_y + 22;         /* 账号名 */
+    const int row2 = row1 + 32;           /* 密码 + 激活 */
+    const int row3 = row2 + 32;           /* 权限：下载 上传 新建目录 删除 */
+    const int row4 = row3 + 32;           /* 权限：关机 / 重启 */
+    acct_label(L"账号名:", ax, row1 + 4, 84);
+    acct_control(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, alx, row1, aw, 24, ID_ACCT_NAME);
+    acct_label(L"密码:", ax, row2 + 4, 84);
+    acct_control(L"EDIT", L"", WS_BORDER | ES_PASSWORD | ES_AUTOHSCROLL | WS_TABSTOP, alx, row2, 200, 24, ID_ACCT_PASS);
+    acct_control(L"BUTTON", L"激活该账号", BS_AUTOCHECKBOX, alx + 212, row2, 120, 24, ID_ACCT_ACTIVE);
+    acct_label(L"权限:", ax, row3 + 4, 84);
+    acct_control(L"BUTTON", L"下载", BS_AUTOCHECKBOX, alx, row3, 62, 24, ID_ACCT_P_DOWNLOAD);
+    acct_control(L"BUTTON", L"上传", BS_AUTOCHECKBOX, alx + 68, row3, 62, 24, ID_ACCT_P_UPLOAD);
+    acct_control(L"BUTTON", L"新建目录", BS_AUTOCHECKBOX, alx + 136, row3, 96, 24, ID_ACCT_P_MKDIR);
+    acct_control(L"BUTTON", L"删除", BS_AUTOCHECKBOX, alx + 238, row3, 62, 24, ID_ACCT_P_DELETE);
+    acct_control(L"BUTTON", L"关机 / 重启", BS_AUTOCHECKBOX, alx, row4, 110, 24, ID_ACCT_P_POWER);
+    ay = info_y + info_h + 14;
+
+    /* Buttons keep the same style; no BS_DEFPUSHBUTTON heavy outline. */
+    acct_control(L"BUTTON", L"添加 / 更新", WS_TABSTOP, ax, ay, 100, 30, ID_ACCT_SAVE);
+    acct_control(L"BUTTON", L"删除选中", WS_TABSTOP, ax + 110, ay, 100, 30, ID_ACCT_DELETE);
+    acct_control(L"BUTTON", L"关闭", WS_TABSTOP, ax + 220, ay, 100, 30, ID_ACCT_CLOSE);
+    ay += 30 + 16;
+
+    /* Two short lines: the old single long line wrapped to 3 rows and got
+     * clipped by its fixed 52px height. */
     acct_control(L"STATIC",
-                 L"浏览/搜索对所有激活账号可用；权限受主界面全局开关进一步限制。\r\n"
+                 L"浏览/搜索对所有激活账号可用，其余权限还受主界面全局开关限制。\r\n"
                  L"未激活或密码为空的账号无法登录；与主账号同名时主账号优先。",
-                 WS_BORDER | SS_LEFT | SS_NOPREFIX, ax, 318, aw, 52, 0);
+                 WS_BORDER | SS_LEFT | SS_NOPREFIX, ax, ay, acw - 16, 44, 0);
+    ay += 44 + 12;
+
+    (void)aw;
+    const int acct_client_w = (ax - 8) + acw + 20;
+    const int acct_client_h = ay;
 
     /* 字体与主窗口保持一致 */
     if (g_app_font) {
         SendMessageW(g_acct_hwnd, WM_SETFONT, (WPARAM)g_app_font, TRUE);
         EnumChildWindows(g_acct_hwnd, set_child_font, (LPARAM)g_app_font);
     }
+    /* Size after the font is in place so the frame fits the real metrics. */
+    resize_window_to_client(g_acct_hwnd, acct_client_w, acct_client_h, FALSE);
     acct_refresh_list();
     acct_load_selected();
     ShowWindow(g_acct_hwnd, SW_SHOW);
@@ -688,6 +734,12 @@ static void group_box(const wchar_t *text, int x, int y, int w, int h) {
 #define UI_FIELD_X     (UI_LABEL_X + UI_LABEL_W)   /* 104 */
 #define UI_FIELD_W     412                        /* ends at 516 */
 #define UI_RIGHT       (UI_FIELD_X + UI_FIELD_W)   /* 516 */
+
+/* Client-area geometry. Section frames start at UI_MARGIN-8 and span
+ * sec_w = UI_RIGHT-UI_MARGIN+16, i.e. they end at UI_RIGHT+8 = 524, so the
+ * usable client width is 524 + UI_MARGIN = 544. Content bottom is 886. */
+#define UI_CLIENT_W    (UI_RIGHT + 8 + UI_MARGIN)  /* 544 */
+#define UI_CLIENT_H    896
 #define UI_H           24
 #define UI_ROW         32
 #define UI_SEC_GAP     14
@@ -746,7 +798,7 @@ static void create_controls(void) {
     control(L"STATIC", L"天（0 = 永久保留）", SS_LEFT, UI_FIELD_X + 288, iy + 4, 130, 22, -1);
     iy += UI_ROW;
     control(L"STATIC", L"删除的文件会移入各挂载目录下的回收站，可在网页中还原或彻底删除。",
-            SS_LEFT, UI_FIELD_X, iy + 3, UI_FIELD_W, 20, -1);
+            SS_LEFT, UI_FIELD_X, iy + 2, UI_RIGHT - UI_FIELD_X, 20, -1);
     y += 78 + UI_SEC_GAP;
 
     /* ---- 局域网 HTTPS ---- */
@@ -787,16 +839,23 @@ static void create_controls(void) {
     y += 60 + UI_SEC_GAP + 4;
 
     /* ---- 底部操作按钮 ---- */
-    control(L"BUTTON", L"保存设置", BS_DEFPUSHBUTTON, UI_MARGIN, y, 96, 32, ID_SAVE);
-    control(L"BUTTON", L"打开网页", 0, UI_MARGIN + 104, y, 96, 32, ID_BROWSER);
-    control(L"BUTTON", L"高级设置", 0, UI_MARGIN + 208, y, 96, 32, ID_CONFIG);
-    control(L"BUTTON", L"隐藏后台", 0, UI_MARGIN + 312, y, 96, 32, ID_HIDE);
-    control(L"BUTTON", L"退出程序", 0, UI_MARGIN + 416, y, 96, 32, ID_QUIT);
+    /* All five identical size/style; 保存设置 only gets keyboard focus, not
+     * BS_DEFPUSHBUTTON (which Win32 paints with a heavy black border). */
+    /* Five buttons evenly fill the same span as the section frames
+     * (frame left 12 .. frame right 524): width 94, gap 8. */
+    {
+        const int bw = 96, bgap = 8, bx0 = UI_MARGIN - 8;
+        control(L"BUTTON", L"保存设置", WS_TABSTOP, bx0, y, bw, 32, ID_SAVE);
+        control(L"BUTTON", L"打开网页", WS_TABSTOP, bx0 + (bw + bgap), y, bw, 32, ID_BROWSER);
+        control(L"BUTTON", L"高级设置", WS_TABSTOP, bx0 + (bw + bgap) * 2, y, bw, 32, ID_CONFIG);
+        control(L"BUTTON", L"隐藏后台", WS_TABSTOP, bx0 + (bw + bgap) * 3, y, bw, 32, ID_HIDE);
+        control(L"BUTTON", L"退出程序", WS_TABSTOP, bx0 + (bw + bgap) * 4, y, bw, 32, ID_QUIT);
+    }
     y += 32 + 12;
 
     /* ---- 状态栏 ---- */
     control(L"STATIC", L"服务状态：正在后台运行\r\n操作提示：关闭主界面只会隐藏程序。\r\n恢复界面：单击/双击托盘图标或按全局快捷键。",
-            WS_BORDER | SS_LEFT | SS_NOPREFIX, UI_MARGIN, y, UI_RIGHT - UI_MARGIN, 64, ID_STATUS);
+            WS_BORDER | SS_LEFT | SS_NOPREFIX, UI_MARGIN - 8, y, sec_w, 64, ID_STATUS);
 
     apply_system_font();
 
@@ -990,9 +1049,11 @@ int win_ui_run(void) {
     wc.hCursor = LoadCursorW(NULL, IDC_ARROW); wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
     RegisterClassW(&wc);
     g_hwnd = CreateWindowExW(0, APP_CLASS, APP_TITLE, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-                              CW_USEDEFAULT, CW_USEDEFAULT, 580, 940, NULL, NULL, wc.hInstance, NULL);
+                              CW_USEDEFAULT, CW_USEDEFAULT, 560, 900, NULL, NULL, wc.hInstance, NULL);
     if (!g_hwnd) return 1;
-    create_controls(); add_tray();
+    create_controls();
+    resize_window_to_client(g_hwnd, UI_CLIENT_W, UI_CLIENT_H, FALSE);
+    add_tray();
     if (!apply_hotkey_from_cfg() && g_cfg.enable_hotkey) show_hotkey_register_failure();
     refresh_hotkey_controls();
     update_status_text();
