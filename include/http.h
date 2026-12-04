@@ -30,6 +30,9 @@ typedef struct {
     int account_idx;
     unsigned acct_perms; /* auth_effective_perms() result for this request */
     char auth_user[128];
+    /* Opaque TLS session when the connection arrived over HTTPS (NULL for
+     * plain HTTP). http.c keeps the same pointer in thread-local storage. */
+    void *tls;
     uint64_t content_length;
 
     /* Buffered body tail read together with headers */
@@ -42,7 +45,17 @@ int http_read_request_headers(sock_t client, http_request_t *req);
 int http_read_body_chunk(sock_t client, http_request_t *req, void *buf, size_t max_len);
 int http_read_body_exact(sock_t client, http_request_t *req, char *out_buf, size_t max_len);
 
+/* Installs the TLS session used by every send/recv on this thread. */
+void http_set_tls_session(void *tls);
 int http_send_all(sock_t client, const void *buf, size_t len);
+/* TLS-session variants: pass req->tls (or NULL for plain sockets). */
+int http_send_all_tls(sock_t client, void *tls, const void *buf, size_t len);
+int http_send_response_tls(sock_t client, void *tls, int status, const char *status_text,
+                           const char *content_type, const char *extra_headers,
+                           const void *body, size_t body_len);
+int http_send_json_tls(sock_t client, void *tls, int status, const char *json_str);
+int http_send_html_tls(sock_t client, void *tls, int status, const char *html_str, size_t html_len);
+int http_send_error_tls(sock_t client, void *tls, int status, const char *status_text, const char *msg);
 int http_send_response(sock_t client, int status, const char *status_text,
                        const char *content_type, const char *extra_headers,
                        const void *body, size_t body_len);

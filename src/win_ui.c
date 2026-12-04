@@ -56,6 +56,10 @@
 #define ID_ACCOUNTS 326
 #define ID_TRASH 327
 #define ID_TRASH_DAYS 328
+#define ID_HTTPS 329
+#define ID_HTTPS_PORT 330
+#define ID_HTTPS_CERT 331
+#define ID_HTTPS_KEY 332
 /* 账号管理独立窗口控件（仅在该窗口内使用） */
 #define ID_ACCT_LIST 401
 #define ID_ACCT_NAME 402
@@ -324,6 +328,15 @@ static void save_settings(void) {
     g_cfg.allow_power_control = IsDlgButtonChecked(g_hwnd, ID_POWER) == BST_CHECKED;
     g_cfg.enable_audit_log = IsDlgButtonChecked(g_hwnd, ID_AUDIT) == BST_CHECKED;
     g_cfg.enable_trash = IsDlgButtonChecked(g_hwnd, ID_TRASH) == BST_CHECKED;
+    g_cfg.enable_https = IsDlgButtonChecked(g_hwnd, ID_HTTPS) == BST_CHECKED;
+    {
+        char hp[32];
+        get_text(ID_HTTPS_PORT, hp, sizeof(hp));
+        int v = atoi(hp);
+        if (v > 0 && v <= 65535) g_cfg.https_port = v;
+        get_text(ID_HTTPS_CERT, g_cfg.https_cert, sizeof(g_cfg.https_cert));
+        get_text(ID_HTTPS_KEY, g_cfg.https_key, sizeof(g_cfg.https_key));
+    }
     {
         char days_text[32];
         get_text(ID_TRASH_DAYS, days_text, sizeof(days_text));
@@ -670,6 +683,11 @@ static void create_controls(void) {
     label(L"保留天数:", 240, 310, 70);
     control(L"EDIT", L"", WS_BORDER | ES_NUMBER | WS_TABSTOP, 310, 306, 55, 24, ID_TRASH_DAYS);
     control(L"STATIC", L"(0=永久)", SS_LEFT, 368, 310, 60, 22, -1);
+    control(L"BUTTON", L"局域网 HTTPS", BS_AUTOCHECKBOX, 105, 334, 130, 24, ID_HTTPS);
+    label(L"端口:", 240, 338, 35);
+    control(L"EDIT", L"", WS_BORDER | ES_NUMBER | WS_TABSTOP, 275, 334, 55, 24, ID_HTTPS_PORT);
+    control(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, 335, 334, 90, 24, ID_HTTPS_CERT);
+    control(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, 429, 334, 90, 24, ID_HTTPS_KEY);
     label(L"系统服务:", 20, 318, 80);
     control(L"STATIC", L"未安装", SS_CENTERIMAGE, 105, 314, 145, 24, ID_SERVICE_STATUS);
     control(L"BUTTON", L"安装", 0, 260, 312, 75, 26, ID_SERVICE_INSTALL);
@@ -704,6 +722,10 @@ static void create_controls(void) {
     CheckDlgButton(g_hwnd, ID_POWER, g_cfg.allow_power_control ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_hwnd, ID_AUDIT, g_cfg.enable_audit_log ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_hwnd, ID_TRASH, g_cfg.enable_trash ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(g_hwnd, ID_HTTPS, g_cfg.enable_https ? BST_CHECKED : BST_UNCHECKED);
+    { char hp[16]; snprintf(hp, sizeof(hp), "%d", g_cfg.https_port); set_text(ID_HTTPS_PORT, hp); }
+    set_text(ID_HTTPS_CERT, g_cfg.https_cert);
+    set_text(ID_HTTPS_KEY, g_cfg.https_key);
     { char days[16]; snprintf(days, sizeof(days), "%d", g_cfg.trash_retention_days); set_text(ID_TRASH_DAYS, days); }
     CheckDlgButton(g_hwnd, ID_STARTUP, g_cfg.start_with_windows ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(g_hwnd, ID_HIDE_ON_STARTUP, g_cfg.hide_on_startup ? BST_CHECKED : BST_UNCHECKED);

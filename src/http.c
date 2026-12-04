@@ -1,4 +1,5 @@
 #include "http.h"
+#include "tls.h"
 #include "util.h"
 
 #include <ctype.h>
@@ -6,6 +7,33 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* One connection is handled start-to-finish on a single thread, so the
+ * active TLS session lives in thread-local storage. That keeps every existing
+ * http_send_* call site unchanged. */
+#if defined(_MSC_VER)
+#define CFFS_THREAD_LOCAL __declspec(thread)
+#else
+#define CFFS_THREAD_LOCAL __thread
+#endif
+
+static CFFS_THREAD_LOCAL void *g_tls_session = NULL;
+
+void http_set_tls_session(void *tls) {
+    g_tls_session = tls;
+}
+
+/* Transport shim: every byte goes through a TLS session when one is set on
+ * the request (HTTPS) and through the raw socket otherwise (HTTP). */
+static int transport_read(sock_t client, void *tls, char *buf, int len) {
+    if (tls) return tls_read(tls, buf, len);
+    return (int)recv(client, buf, len, 0);
+}
+
+static int transport_write(sock_t client, void *tls, const char *buf, size_t len) {
+    if (tls) return tls_write(tls, buf, (int)len);
+    return (int)send(client, buf, (int)len, 0);
+}
 
 static int strncasecmp_c(const char *a, const char *b, size_t n) {
     for (size_t i = 0; i < n; i++) {
@@ -43,7 +71,8 @@ int http_read_request_headers(sock_t client, http_request_t *req) {
     const char *hdr_end = NULL;
 
     while (total < CFFS_MAX_HEADERS_BYTES) {
-        int n = (int)recv(client, buf + total, (int)(CFFS_MAX_HEADERS_BYTES - total), 0);
+        int n = transport_read(client, g_tls_session, buf + total,
+                               (int)(CFFS_MAX_HEADERS_BYTES - total));
         if (n <= 0) return -1;
         total += (size_t)n;
         buf[total] = '\0';
@@ -140,7 +169,7 @@ int http_read_body_chunk(sock_t client, http_request_t *req, void *buf, size_t m
         req->leftover_pos += take;
         return (int)take;
     }
-    return (int)recv(client, (char *)buf, (int)max_len, 0);
+    return transport_read(client, g_tls_session, (char *)buf, (int)max_len);
 }
 
 int http_read_body_exact(sock_t client, http_request_t *req, char *out_buf, size_t max_len) {
@@ -156,22 +185,30 @@ int http_read_body_exact(sock_t client, http_request_t *req, char *out_buf, size
     return (int)got;
 }
 
-int http_send_all(sock_t client, const void *buf, size_t len) {
+static int send_all_tls(sock_t client, void *tls, const void *buf, size_t len) {
     const char *p = (const char *)buf;
     size_t sent = 0;
     while (sent < len) {
         size_t chunk = len - sent;
         if (chunk > 65536) chunk = 65536;
-        int n = (int)send(client, p + sent, (int)chunk, 0);
+        int n = transport_write(client, tls, p + sent, chunk);
         if (n <= 0) return -1;
         sent += (size_t)n;
     }
     return 0;
 }
 
-int http_send_response(sock_t client, int status, const char *status_text,
-                       const char *content_type, const char *extra_headers,
-                       const void *body, size_t body_len) {
+int http_send_all(sock_t client, const void *buf, size_t len) {
+    return send_all_tls(client, g_tls_session, buf, len);
+}
+
+int http_send_all_tls(sock_t client, void *tls, const void *buf, size_t len) {
+    return send_all_tls(client, tls, buf, len);
+}
+
+static int send_response_tls(sock_t client, void *tls, int status, const char *status_text,
+                             const char *content_type, const char *extra_headers,
+                             const void *body, size_t body_len) {
     char hdr[2048];
     int n = snprintf(hdr, sizeof(hdr),
         "HTTP/1.1 %d %s\r\n"
@@ -186,11 +223,25 @@ int http_send_response(sock_t client, int status, const char *status_text,
         extra_headers ? extra_headers : ""
     );
     if (n <= 0 || (size_t)n >= sizeof(hdr)) return -1;
-    if (http_send_all(client, hdr, (size_t)n) != 0) return -1;
+    if (send_all_tls(client, tls, hdr, (size_t)n) != 0) return -1;
     if (body && body_len > 0) {
-        if (http_send_all(client, body, body_len) != 0) return -1;
+        if (send_all_tls(client, tls, body, body_len) != 0) return -1;
     }
     return 0;
+}
+
+int http_send_response(sock_t client, int status, const char *status_text,
+                       const char *content_type, const char *extra_headers,
+                       const void *body, size_t body_len) {
+    return send_response_tls(client, g_tls_session, status, status_text, content_type,
+                             extra_headers, body, body_len);
+}
+
+int http_send_response_tls(sock_t client, void *tls, int status, const char *status_text,
+                           const char *content_type, const char *extra_headers,
+                           const void *body, size_t body_len) {
+    return send_response_tls(client, tls, status, status_text, content_type,
+                             extra_headers, body, body_len);
 }
 
 int http_send_json(sock_t client, int status, const char *json_str) {
@@ -203,6 +254,19 @@ int http_send_json(sock_t client, int status, const char *json_str) {
                               "application/json; charset=utf-8",
                               "Cache-Control: no-store\r\n",
                               json_str, strlen(json_str));
+}
+
+int http_send_json_tls(sock_t client, void *tls, int status, const char *json_str) {
+    const char *st = (status == 200) ? "OK" : "Error";
+    return send_response_tls(client, tls, status, st,
+                             "application/json; charset=utf-8",
+                             "Cache-Control: no-store\r\n", json_str, strlen(json_str));
+}
+
+int http_send_html_tls(sock_t client, void *tls, int status, const char *html_str, size_t html_len) {
+    return send_response_tls(client, tls, status, "OK",
+                             "text/html; charset=utf-8",
+                             "Cache-Control: no-store\r\n", html_str, html_len);
 }
 
 int http_send_html(sock_t client, int status, const char *html_str, size_t html_len) {
@@ -241,4 +305,26 @@ int http_send_error_with_extra(sock_t client, int status, const char *status_tex
 
 int http_send_error(sock_t client, int status, const char *status_text, const char *msg) {
     return http_send_error_with_extra(client, status, status_text, msg, NULL);
+}
+
+int http_send_error_tls(sock_t client, void *tls, int status, const char *status_text, const char *msg) {
+    strbuf_t sb;
+    sb_init(&sb, 512);
+    sb_appendf(&sb,
+        "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+        "<title>%d %s</title>"
+        "<style>body{font-family:system-ui,sans-serif;background:#f5f7fa;color:#1f2937;"
+        "display:flex;align-items:center;justify-content:center;height:90vh;margin:0}"
+        ".card{background:#fff;padding:28px 36px;border-radius:12px;box-shadow:0 4px 20px rgba(0,0,0,.08);text-align:center}"
+        "h2{margin:0 0 10px;color:#dc2626}a{color:#2563eb;text-decoration:none}</style></head>"
+        "<body><div class=\"card\"><h2>%d %s</h2><p>",
+        status, status_text, status, status_text);
+    sb_append_html_escaped(&sb, msg ? msg : status_text);
+    sb_append_str(&sb, "</p><p><a href=\"/\">返回首页</a></p></div></body></html>");
+    int rc = send_response_tls(client, tls, status, status_text,
+                               "text/html; charset=utf-8",
+                               "Cache-Control: no-store\r\n", sb.data, sb.len);
+    sb_free(&sb);
+    return rc;
 }

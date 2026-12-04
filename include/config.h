@@ -60,6 +60,14 @@ typedef struct {
      * startup (0 = keep forever). */
     bool enable_trash;
     int trash_retention_days;
+    /* LAN HTTPS: served on its own TLS port with a PEM certificate/key pair.
+     * When the build has no OpenSSL (or the files are unusable) the server
+     * keeps running plain HTTP and logs why. */
+    bool enable_https;
+    int https_port;
+    char https_cert[CFFS_MAX_PATH];
+    char https_key[CFFS_MAX_PATH];
+    bool tls_ready; /* runtime only: TLS context built successfully */
 
     /* Windows desktop application settings. */
     bool start_with_windows;

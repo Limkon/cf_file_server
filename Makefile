@@ -9,6 +9,8 @@ SRCS := src/platform.c \
         src/audit.c \
         src/auth.c \
         src/trash.c \
+        src/share.c \
+        src/tls.c \
         src/search.c \
         src/render.c \
         src/handlers.c \
@@ -36,6 +38,13 @@ clean:
 else
     TARGET  := cf_file_server
     LDFLAGS := -pthread
+
+    # Optional OpenSSL: enables the LAN HTTPS listener. Detected via the
+    # compiler so the build still works on machines without the headers.
+    TLS_CFLAGS := $(shell $(CC) -E -xc /dev/null -include openssl/ssl.h >/dev/null 2>&1 && echo -DCFFS_HAVE_TLS)
+    TLS_LIBS   := $(if $(TLS_CFLAGS),-lssl -lcrypto)
+    CFLAGS     += $(TLS_CFLAGS)
+    LDFLAGS    += $(TLS_LIBS)
 all: $(TARGET)
 
 $(TARGET): $(SRCS)
@@ -43,6 +52,14 @@ $(TARGET): $(SRCS)
 
 clean:
 	rm -f $(TARGET) *.o
+
+# Self-signed certificate for the HTTPS listener (LAN use).
+cert:
+	@mkdir -p certs
+	openssl req -x509 -newkey rsa:2048 -nodes -keyout certs/server.key \
+	  -out certs/server.crt -days 825 -subj "/CN=$(shell hostname)" \
+	  -addext "subjectAltName=DNS:$(shell hostname),IP:127.0.0.1"
+	@echo "已生成 certs/server.crt 与 certs/server.key，请在 config.ini 中填写路径。"
 endif
 
-.PHONY: all clean
+.PHONY: all clean cert

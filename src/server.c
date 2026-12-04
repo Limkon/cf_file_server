@@ -3,16 +3,25 @@
 #include "auth.h"
 #include "handlers.h"
 #include "http.h"
+#include "share.h"
+#include "tls.h"
 #include "trash.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* A port is TLS-serving when HTTPS is enabled and a usable context was built. */
+#define TLS_IS_ACTIVE(cfg_ptr) \
+    ((cfg_ptr)->enable_https && (cfg_ptr)->https_port > 0 && tls_available() && \
+     (cfg_ptr)->tls_ready)
 
 typedef struct {
     server_config_t *cfg;
     sock_t client;
     char peer_ip[64];
+    bool use_tls;
 } client_worker_t;
 
 static void client_worker_fn(void *arg) {
@@ -20,65 +29,116 @@ static void client_worker_fn(void *arg) {
     sock_t client = w->client;
     server_config_t *cfg = w->cfg;
     char peer_ip[64];
+    bool use_tls = w->use_tls;
     snprintf(peer_ip, sizeof(peer_ip), "%s", w->peer_ip);
     free(w);
 
-    sock_set_timeouts(client, 30000);
+    sock_set_timeouts(client, use_tls ? 60000 : 30000);
+
+    void *session = NULL;
+    if (use_tls) {
+        session = tls_accept_session(client);
+        if (!session) {
+            sock_close(client);
+            return; /* Handshake failed: not an HTTP client, drop it. */
+        }
+        http_set_tls_session(session);
+    }
 
     http_request_t *req = (http_request_t *)malloc(sizeof(*req));
     if (req) {
         if (http_read_request_headers(client, req) == 0) {
+            req->tls = session;
             handle_http_request(cfg, client, req, peer_ip);
         }
         free(req);
     }
+    http_set_tls_session(NULL);
+    if (session) tls_close_session(session);
 
     sock_close(client);
+}
+
+static sock_t open_listen_socket(const server_config_t *cfg, int port, const char *label) {
+    sock_t fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd == INVALID_SOCK) {
+        fprintf(stderr, "[错误] 无法创建 %s 监听套接字\n", label);
+        return INVALID_SOCK;
+    }
+    int opt = 1;
+#ifdef _WIN32
+    setsockopt(fd, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&opt, sizeof(opt));
+#else
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+#endif
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((uint16_t)port);
+    if (inet_pton(AF_INET, cfg->bind_addr, &addr.sin_addr) != 1) {
+        fprintf(stderr, "[错误] 无效的监听 IP 地址: %s\n", cfg->bind_addr);
+        sock_close(fd);
+        return INVALID_SOCK;
+    }
+    if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
+        fprintf(stderr, "[错误] 无法绑定 %s:%d（端口可能已被占用）\n", cfg->bind_addr, port);
+        sock_close(fd);
+        return INVALID_SOCK;
+    }
+    if (listen(fd, 64) != 0) {
+        fprintf(stderr, "[错误] %s listen() 失败\n", label);
+        sock_close(fd);
+        return INVALID_SOCK;
+    }
+    return fd;
 }
 
 int server_run_forever(server_config_t *cfg) {
     auth_bruteforce_init();
     audit_init();
+    share_init(cfg);
 
-    sock_t listen_fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (listen_fd == INVALID_SOCK) {
-        fprintf(stderr, "[错误] 无法创建监听套接字\n");
-        return -1;
+    /* Optional HTTPS listener: a failed setup degrades to HTTP-only. */
+    if (cfg->enable_https) {
+        char err[256] = {0};
+        if (!tls_available()) {
+            printf("[提示] 本次编译未包含 OpenSSL，HTTPS 已跳过（仅提供 HTTP）\n");
+            cfg->tls_ready = false;
+        } else if (tls_context_init(cfg->https_cert, cfg->https_key, err, sizeof(err)) != 0) {
+            printf("[提示] HTTPS 证书加载失败，已跳过：%s\n", err);
+            cfg->tls_ready = false;
+        } else {
+            cfg->tls_ready = true;
+        }
+        fflush(stdout);
     }
 
-    int opt = 1;
-#ifdef _WIN32
-    /* On Windows use SO_EXCLUSIVEADDRUSE or omit SO_REUSEADDR so port conflicts are caught cleanly */
-    setsockopt(listen_fd, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, (const char *)&opt, sizeof(opt));
-#else
-    setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
-#endif
+    sock_t listen_fd = open_listen_socket(cfg, cfg->port, "HTTP");
+    if (listen_fd == INVALID_SOCK) return -1;
 
-    struct sockaddr_in addr;
-    memset(&addr, 0, sizeof(addr));
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons((uint16_t)cfg->port);
-    if (inet_pton(AF_INET, cfg->bind_addr, &addr.sin_addr) != 1) {
-        fprintf(stderr, "[错误] 无效的监听 IP 地址: %s\n", cfg->bind_addr);
-        sock_close(listen_fd);
-        return -1;
-    }
-
-    if (bind(listen_fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
-        fprintf(stderr, "[错误] 无法绑定 %s:%d（端口可能已被占用）\n", cfg->bind_addr, cfg->port);
-        sock_close(listen_fd);
-        return -1;
-    }
-
-    if (listen(listen_fd, 64) != 0) {
-        fprintf(stderr, "[错误] listen() 失败\n");
-        sock_close(listen_fd);
-        return -1;
+    sock_t tls_fd = INVALID_SOCK;
+    if (TLS_IS_ACTIVE(cfg)) {
+        if (cfg->https_port == cfg->port) {
+            printf("[提示] HTTPS 端口与 HTTP 端口相同，已跳过 HTTPS 监听\n");
+            cfg->tls_ready = false;
+        } else {
+            tls_fd = open_listen_socket(cfg, cfg->https_port, "HTTPS");
+            if (tls_fd == INVALID_SOCK) {
+                printf("[提示] HTTPS 监听失败，继续仅提供 HTTP\n");
+                cfg->tls_ready = false;
+            }
+        }
     }
 
     printf("============================================================\n");
     printf("  %s 已启动!\n", cfg->title);
     printf("  本地访问地址   : http://%s:%d\n", cfg->bind_addr, cfg->port);
+    if (TLS_IS_ACTIVE(cfg)) {
+        printf("  局域网 HTTPS   : https://%s:%d  (证书: %s)\n",
+               cfg->bind_addr, cfg->https_port, cfg->https_cert);
+    } else if (cfg->enable_https) {
+        printf("  局域网 HTTPS   : 未启用（OpenSSL 缺失或证书无效）\n");
+    }
     printf("  Cloudflare路由 : 类型选 [HTTP]  ->  URL 填 [%s:%d]\n", cfg->bind_addr, cfg->port);
     printf("  当前配置文件   : %s\n", cfg->config_file);
     if (cfg->password[0] != '\0') {
@@ -122,37 +182,64 @@ int server_run_forever(server_config_t *cfg) {
     fflush(stdout);
 
     while (1) {
-        struct sockaddr_in caddr;
+        /* Wait on both listeners; sd[0] is HTTP, sd[1] is HTTPS when active. */
+        struct pollfd sd[2];
+        int nfds = 0;
+        sd[nfds].fd = listen_fd;
+        sd[nfds].events = POLLIN;
+        sd[nfds].revents = 0;
+        nfds++;
+        if (tls_fd != INVALID_SOCK) {
+            sd[nfds].fd = tls_fd;
+            sd[nfds].events = POLLIN;
+            sd[nfds].revents = 0;
+            nfds++;
+        }
+        int pr = poll(sd, (nfds_t)nfds, -1);
+        if (pr < 0) {
 #ifdef _WIN32
-        int clen = sizeof(caddr);
+            continue;
 #else
-        socklen_t clen = sizeof(caddr);
+            if (errno == EINTR) continue;
+            break;
 #endif
-        sock_t client = accept(listen_fd, (struct sockaddr *)&caddr, &clen);
-        if (client == INVALID_SOCK) {
-            continue;
         }
 
-        char peer_ip[64] = {0};
-        if (inet_ntop(AF_INET, &caddr.sin_addr, peer_ip, sizeof(peer_ip)) == NULL) {
-            snprintf(peer_ip, sizeof(peer_ip), "unknown");
-        }
+        for (int i = 0; i < nfds; i++) {
+            if (!(sd[i].revents & POLLIN)) continue;
+            struct sockaddr_in caddr;
+#ifdef _WIN32
+            int clen = sizeof(caddr);
+#else
+            socklen_t clen = sizeof(caddr);
+#endif
+            sock_t client = accept(sd[i].fd, (struct sockaddr *)&caddr, &clen);
+            if (client == INVALID_SOCK) continue;
 
-        client_worker_t *w = (client_worker_t *)malloc(sizeof(*w));
-        if (!w) {
-            sock_close(client);
-            continue;
-        }
-        w->cfg = cfg;
-        w->client = client;
-        snprintf(w->peer_ip, sizeof(w->peer_ip), "%s", peer_ip);
+            char peer_ip[64] = {0};
+            if (inet_ntop(AF_INET, &caddr.sin_addr, peer_ip, sizeof(peer_ip)) == NULL) {
+                snprintf(peer_ip, sizeof(peer_ip), "unknown");
+            }
 
-        if (cffs_thread_detach_spawn(client_worker_fn, w) != 0) {
-            free(w);
-            sock_close(client);
+            client_worker_t *w = (client_worker_t *)malloc(sizeof(*w));
+            if (!w) {
+                sock_close(client);
+                continue;
+            }
+            w->cfg = cfg;
+            w->client = client;
+            w->use_tls = (sd[i].fd == tls_fd);
+            snprintf(w->peer_ip, sizeof(w->peer_ip), "%s", peer_ip);
+
+            if (cffs_thread_detach_spawn(client_worker_fn, w) != 0) {
+                free(w);
+                sock_close(client);
+            }
         }
     }
 
+    if (tls_fd != INVALID_SOCK) sock_close(tls_fd);
+    tls_context_free();
     sock_close(listen_fd);
     return 0;
 }
