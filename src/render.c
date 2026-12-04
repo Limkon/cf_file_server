@@ -38,7 +38,7 @@ static const char *COMMON_CSS =
     "th,td{padding:11px 14px;text-align:left;border-bottom:1px solid #f1f5f9;font-size:14px}"
     "th{background:#f8fafc;color:#64748b;font-weight:600;font-size:12px;text-transform:uppercase}"
     "tr:hover td{background:#f8fafc}"
-    ".fname{display:flex;align-items:center;gap:8px;color:#0f172a;text-decoration:none;font-weight:500;word-break:break-all}"
+    ".fname{display:inline-flex;align-items:center;gap:8px;color:#0f172a;text-decoration:none;font-weight:500;word-break:break-all}"
     ".fname:hover{color:#2563eb}"
     ".actions{display:flex;gap:6px;justify-content:flex-end;white-space:nowrap}"
     ".meta{color:#64748b;font-size:13px;white-space:nowrap}"
@@ -77,6 +77,75 @@ static const char *MOBILE_CSS =
     "@media(max-width:420px){.toolbar{grid-template-columns:1fr}.toolbar input[type=text]{grid-column:1}.actions{gap:4px}"
     ".actions .btn{padding:6px 8px}.drive-card>div:last-child{flex-wrap:wrap;gap:8px}.modal-head{gap:8px}}";
 
+/* Shared multi-select batch JS (used by both directory and search pages).
+ * Kept as one constant so the page scripts stay below the 4095-char
+ * -Wpedantic literal limit. Requires REQUIRE_DEL_PASS to be defined. */
+static const char *BATCH_JS =
+    "function toggleSelAll(src){\n"
+    "  document.querySelectorAll('.selBox').forEach(function(c){\n"
+    "    var tr=c.closest('tr');\n"
+    "    if(!tr||tr.style.display!=='none')c.checked=src.checked;\n"
+    "  });\n"
+    "  updateSelBar();\n"
+    "}\n"
+    "function updateSelBar(){\n"
+    "  var boxes=document.querySelectorAll('.selBox'),n=0;\n"
+    "  boxes.forEach(function(c){if(c.checked)n++;});\n"
+    "  document.getElementById('selCount').textContent=n;\n"
+    "  document.getElementById('selBar').classList.toggle('open',n>0);\n"
+    "  var all=document.getElementById('selAll');\n"
+    "  if(all)all.checked=n>0&&n===boxes.length;\n"
+    "}\n"
+    "function clearSel(){\n"
+    "  document.querySelectorAll('.selBox').forEach(function(c){c.checked=false;});\n"
+    "  updateSelBar();\n"
+    "}\n"
+    "async function batchDownload(){\n"
+    "  var sel=[];\n"
+    "  document.querySelectorAll('.selBox').forEach(function(c){if(c.checked)sel.push(c);});\n"
+    "  if(!sel.length)return;\n"
+    "  if(sel.length===1&&sel[0].getAttribute('data-isdir')!=='1'){location.href=sel[0].getAttribute('data-url');return;}\n"
+    "  var lines=sel.map(function(c){return encodeURIComponent(c.getAttribute('data-path'));});\n"
+    "  var btn=document.getElementById('dlSelBtn'),old=btn.textContent;\n"
+    "  btn.textContent='正在打包...';btn.disabled=true;\n"
+    "  try{\n"
+    "    var r=await fetch('/api/download-zip',{method:'POST',headers:{'Content-Type':'text/plain;charset=UTF-8'},body:lines.join('\\n')});\n"
+    "    if(!r.ok){var msg='打包下载失败';try{var je=await r.json();msg=je.error||msg;}catch(e){}alert(msg);}\n"
+    "    else{var blob=await r.blob(),a=document.createElement('a');\n"
+    "    a.href=URL.createObjectURL(blob);a.download='选中文件.zip';document.body.appendChild(a);a.click();\n"
+    "    setTimeout(function(){URL.revokeObjectURL(a.href);a.remove();},5000);}\n"
+    "  }catch(e){alert('下载失败：网络错误');}\n"
+    "  btn.textContent=old;btn.disabled=false;\n"
+    "}\n"
+    "async function batchDelete(){\n"
+    "  var sel=[];\n"
+    "  document.querySelectorAll('.selBox').forEach(function(c){if(c.checked)sel.push(c);});\n"
+    "  if(!sel.length)return;\n"
+    "  if(!confirm('确定要永久删除选中的 '+sel.length+' 项吗？'))return;\n"
+    "  var headers={};\n"
+    "  if(REQUIRE_DEL_PASS){var p=prompt('请输入删除密码:');if(p===null)return;headers={'X-CFFS-Delete-Password':p};}\n"
+    "  var ok=0,fails=[];\n"
+    "  for(var i=0;i<sel.length;i++){\n"
+    "    try{\n"
+    "      var r=await fetch('/api/delete?path='+encodeURIComponent(sel[i].getAttribute('data-path')),{method:'POST',headers:headers});\n"
+    "      var j=await r.json();\n"
+    "      if(j.ok)ok++;else fails.push(sel[i].getAttribute('data-name')+'：'+(j.error||'失败'));\n"
+    "    }catch(e){fails.push(sel[i].getAttribute('data-name')+'：网络错误');}\n"
+    "  }\n"
+    "  if(fails.length)alert('成功 '+ok+' 项，失败 '+fails.length+' 项：\\n'+fails.join('\\n'));\n"
+    "  location.reload();\n"
+    "}\n";
+
+/* Multi-select checkboxes + batch action bar (separate constant so no single
+ * concatenated literal exceeds the 4095-char -Wpedantic limit). */
+static const char *SELECT_CSS =
+    ".selbox{width:16px;height:16px;vertical-align:-3px;margin:0 8px 0 0;cursor:pointer;accent-color:#2563eb}"
+    ".selbar{display:none;position:fixed;left:0;right:0;bottom:0;z-index:40;background:#0f172a;color:#fff;"
+    "padding:10px 16px calc(10px + env(safe-area-inset-bottom));box-shadow:0 -2px 12px rgba(0,0,0,.25)}"
+    ".selbar.open{display:block}"
+    ".selbar-inner{max-width:1200px;margin:0 auto;display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:center}"
+    ".selbar b{color:#93c5fd}";
+
 static void append_html_head(strbuf_t *sb, const char *title) {
     sb_append_str(sb, "<!DOCTYPE html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
                       "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">"
@@ -85,6 +154,7 @@ static void append_html_head(strbuf_t *sb, const char *title) {
     sb_append_str(sb, "</title><style>");
     sb_append_str(sb, COMMON_CSS);
     sb_append_str(sb, MOBILE_CSS);
+    sb_append_str(sb, SELECT_CSS);
     sb_append_str(sb, "</style></head><body><div class=\"wrap\">");
 }
 
@@ -242,6 +312,19 @@ static void render_breadcrumbs(strbuf_t *sb, const char *clean_vpath) {
     sb_append_str(sb, "</div>");
 }
 
+static void render_selbar(strbuf_t *sb, server_config_t *cfg) {
+    bool can_del = cfg->allow_delete || cfg->allow_mkdir || cfg->delete_password[0] != '\0';
+    sb_append_str(sb, "<div class=\"selbar\" id=\"selBar\"><div class=\"selbar-inner\">"
+                      "<span>已选 <b id=\"selCount\">0</b> 项</span>");
+    if (cfg->allow_download) {
+        sb_append_str(sb, "<button class=\"btn btn-primary\" id=\"dlSelBtn\" onclick=\"batchDownload()\">下载所选</button>");
+    }
+    if (can_del) {
+        sb_append_str(sb, "<button class=\"btn btn-danger\" onclick=\"batchDelete()\">删除所选</button>");
+    }
+    sb_append_str(sb, "<button class=\"btn\" onclick=\"clearSel()\">取消选择</button></div></div>");
+}
+
 int render_directory_html(server_config_t *cfg, const resolved_path_t *dir_res, strbuf_t *out) {
     fs_dir_t *dp = fs_opendir_utf8(dir_res->real_path);
 
@@ -308,7 +391,8 @@ int render_directory_html(server_config_t *cfg, const resolved_path_t *dir_res, 
     /* Table */
     sb_append_str(out,
         "<div class=\"card\"><table><thead><tr>"
-        "<th>名称</th><th style=\"width:110px\">大小</th>"
+        "<th><input type=\"checkbox\" class=\"selbox\" id=\"selAll\" onclick=\"toggleSelAll(this)\" title=\"全选/取消全选\">名称</th>"
+        "<th style=\"width:110px\">大小</th>"
         "<th class=\"hide-sm\" style=\"width:155px\">修改时间</th>"
         "<th style=\"width:150px;text-align:right\">操作</th>"
         "</tr></thead><tbody id=\"fileBody\">");
@@ -346,7 +430,14 @@ int render_directory_html(server_config_t *cfg, const resolved_path_t *dir_res, 
 
         sb_append_str(out, "<tr class=\"frow\" data-name=\"");
         sb_append_html_escaped(out, it->name);
-        sb_append_str(out, "\"><td>");
+        sb_append_str(out, "\"><td><input type=\"checkbox\" class=\"selBox\" data-path=\"");
+        sb_append_html_escaped(out, item_vpath);
+        sb_append_str(out, "\" data-name=\"");
+        sb_append_html_escaped(out, it->name);
+        sb_append_str(out, it->is_dir ? "\" data-isdir=\"1\" data-url=\"" : "\" data-isdir=\"0\" data-url=\"");
+        sb_append_url_encoded_path(out, item_vpath);
+        if (!it->is_dir) sb_append_str(out, "?dl=1");
+        sb_append_str(out, "\" onchange=\"updateSelBar()\">");
 
         if (it->is_dir) {
             sb_append_str(out, "<a class=\"fname\" href=\"");
@@ -401,6 +492,7 @@ int render_directory_html(server_config_t *cfg, const resolved_path_t *dir_res, 
 
     free(items);
     sb_append_str(out, "</tbody></table></div>");
+    render_selbar(out, cfg);
 
     /* Media Preview Modal */
     sb_append_str(out,
@@ -524,8 +616,9 @@ int render_directory_html(server_config_t *cfg, const resolved_path_t *dir_res, 
         "  if(e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length){\n"
         "    uploadSelected(e.dataTransfer.files);\n"
         "  }\n"
-        "});\n"
-        "</script></div></body></html>");
+        "});\n");
+    sb_append_str(out, BATCH_JS);
+    sb_append_str(out, "</script></div></body></html>");
 
     return 0;
 }
@@ -602,7 +695,8 @@ int render_search_html(server_config_t *cfg, const char *base_vpath, const char 
         sb_append_str(out, "</div>");
         sb_append_str(out,
             "<div class=\"card\"><table><thead><tr>"
-            "<th>名称</th><th class=\"hide-sm\">所在位置</th>"
+            "<th><input type=\"checkbox\" class=\"selbox\" id=\"selAll\" onclick=\"toggleSelAll(this)\" title=\"全选/取消全选\">名称</th>"
+            "<th class=\"hide-sm\">所在位置</th>"
             "<th style=\"width:110px\">大小</th>"
             "<th class=\"hide-sm\" style=\"width:155px\">修改时间</th>"
             "<th style=\"width:150px;text-align:right\">操作</th>"
@@ -623,7 +717,14 @@ int render_search_html(server_config_t *cfg, const char *base_vpath, const char 
             if (ls && ls != parent) *ls = '\0';
             else snprintf(parent, sizeof(parent), "/");
 
-            sb_append_str(out, "<tr class=\"frow\"><td>");
+            sb_append_str(out, "<tr class=\"frow\"><td><input type=\"checkbox\" class=\"selBox\" data-path=\"");
+            sb_append_html_escaped(out, r->vpath);
+            sb_append_str(out, "\" data-name=\"");
+            sb_append_html_escaped(out, r->name);
+            sb_append_str(out, r->is_dir ? "\" data-isdir=\"1\" data-url=\"" : "\" data-isdir=\"0\" data-url=\"");
+            sb_append_url_encoded_path(out, r->vpath);
+            if (!r->is_dir) sb_append_str(out, "?dl=1");
+            sb_append_str(out, "\" onchange=\"updateSelBar()\">");
             if (r->is_dir) {
                 sb_append_str(out, "<a class=\"fname\" href=\"");
                 sb_append_url_encoded_path(out, r->vpath);
@@ -667,6 +768,7 @@ int render_search_html(server_config_t *cfg, const char *base_vpath, const char 
             sb_append_str(out, "</div></td></tr>");
         }
         sb_append_str(out, "</tbody></table></div>");
+        render_selbar(out, cfg);
     }
 
     sb_append_str(out, "<script>\nconst REQUIRE_DEL_PASS = ");
@@ -693,8 +795,9 @@ int render_search_html(server_config_t *cfg, const char *base_vpath, const char 
         "  const j = await r.json();\n"
         "  if(!j.ok){ alert(j.error||'删除失败（文件夹需为空才能删除）'); return; }\n"
         "  location.reload();\n"
-        "}\n"
-        "</script></div></body></html>");
+        "}\n");
+    sb_append_str(out, BATCH_JS);
+    sb_append_str(out, "</script></div></body></html>");
 
     return 0;
 }
