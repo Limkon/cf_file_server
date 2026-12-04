@@ -87,11 +87,10 @@ def main() -> int:
         ready = False
         for _ in range(100):
             if proc.poll() is not None:
-                out = proc.stdout.read() if proc.stdout else ""
-                print("::error::服务进程提前退出，无法检查页面")
-                print("--- 服务输出 ---")
-                print((out or "(无输出)")[:2000])
-                print(f"--- 退出码 {proc.returncode} ---")
+                out = (proc.stdout.read() if proc.stdout else "") or "(无输出)"
+                # 折叠成单行打 ::error::，annotation 才能把原因带出来
+                flat = " ".join(out.split())[:1500]
+                print(f"::error::服务进程退出(code={proc.returncode})，输出: {flat}")
                 return 1
             try:
                 probe = urllib.request.Request(f"http://127.0.0.1:{PORT}/")
