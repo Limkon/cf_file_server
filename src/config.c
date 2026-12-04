@@ -28,6 +28,12 @@ void config_init_defaults(server_config_t *cfg) {
     cfg->enable_hotkey = true;
     cfg->hotkey_modifiers = 0x0001 | 0x0002; /* MOD_ALT | MOD_CONTROL */
     cfg->hotkey_vk = 'F';
+    /* Default guest account: browse-only and NOT activated. */
+    snprintf(cfg->accounts[0].username, sizeof(cfg->accounts[0].username), "guest");
+    cfg->accounts[0].password[0] = '\0';
+    cfg->accounts[0].perms = 0;
+    cfg->accounts[0].active = false;
+    cfg->account_count = 1;
     cffs_mutex_init(&cfg->lock);
 }
 
@@ -43,6 +49,81 @@ static bool parse_bool(const char *v) {
             strcmp(v, "TRUE") == 0 ||
             strcmp(v, "yes") == 0 ||
             strcmp(v, "on") == 0);
+}
+
+/* Permission word list ("download+upload") <-> ACCT_P_* bits. "browse" is
+ * accepted but means no extra bits (browsing is always granted). */
+static unsigned parse_account_perms(const char *s) {
+    unsigned perms = 0;
+    if (!s) return 0;
+    char buf[256];
+    snprintf(buf, sizeof(buf), "%s", s);
+    for (char *tok = strtok(buf, "+| \t"); tok; tok = strtok(NULL, "+| \t")) {
+        if (strcmp(tok, "download") == 0) perms |= ACCT_P_DOWNLOAD;
+        else if (strcmp(tok, "upload") == 0) perms |= ACCT_P_UPLOAD;
+        else if (strcmp(tok, "mkdir") == 0) perms |= ACCT_P_MKDIR;
+        else if (strcmp(tok, "delete") == 0) perms |= ACCT_P_DELETE;
+        else if (strcmp(tok, "power") == 0) perms |= ACCT_P_POWER;
+        else if (strcmp(tok, "all") == 0) perms |= ACCT_P_ALL;
+        /* "browse" and unknown words: ignored */
+    }
+    return perms;
+}
+
+static void format_account_perms(unsigned perms, char *out, size_t out_sz) {
+    if (!out || out_sz == 0) return;
+    out[0] = '\0';
+    if ((perms & ACCT_P_ALL) == 0) {
+        snprintf(out, out_sz, "browse");
+        return;
+    }
+    size_t len = 0;
+    const struct { unsigned bit; const char *name; } words[] = {
+        { ACCT_P_DOWNLOAD, "download" }, { ACCT_P_UPLOAD, "upload" },
+        { ACCT_P_MKDIR, "mkdir" }, { ACCT_P_DELETE, "delete" },
+        { ACCT_P_POWER, "power" },
+    };
+    for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); i++) {
+        if (!(perms & words[i].bit)) continue;
+        int n = snprintf(out + len, (len < out_sz) ? out_sz - len : 0,
+                         "%s%s", (len > 0) ? "+" : "", words[i].name);
+        if (n > 0) len += (size_t)n;
+    }
+}
+
+/* Value format: password,perms,active (split from the right so the password
+ * itself may contain commas). Returns 0 on success. */
+static int parse_account_value(server_config_t *cfg, const char *name, const char *val) {
+    if (!cfg || !name || !val) return -1;
+    if (cfg->account_count >= CFFS_MAX_ACCOUNTS) return -1;
+    if (name[0] == '\0' || strlen(name) >= sizeof(cfg->accounts[0].username)) return -1;
+    if (strcmp(name, cfg->username) == 0) return -1; /* must not shadow main */
+    for (int i = 0; i < cfg->account_count; i++) {
+        if (strcmp(cfg->accounts[i].username, name) == 0) return -1; /* dup */
+    }
+    const char *last = strrchr(val, ',');
+    if (!last || last[1] == '\0') return -1;
+    bool active = parse_bool(str_trim((char *)last + 1));
+    size_t head_len = (size_t)(last - val);
+    if (head_len >= 512) return -1;
+    char head[512];
+    memcpy(head, val, head_len);
+    head[head_len] = '\0';
+    const char *mid = strrchr(head, ',');
+    if (!mid) return -1;
+    unsigned perms = parse_account_perms(str_trim((char *)mid + 1));
+    /* Password = everything before the perms field (may be empty). */
+    size_t pass_len = (size_t)(mid - head);
+    while (pass_len > 0 && (head[pass_len - 1] == ' ' || head[pass_len - 1] == '\t')) pass_len--;
+    if (pass_len >= sizeof(cfg->accounts[0].password)) return -1;
+
+    account_entry_t *a = &cfg->accounts[cfg->account_count++];
+    snprintf(a->username, sizeof(a->username), "%s", name);
+    memcpy(a->password, pass_len ? head : "", pass_len);
+    a->password[pass_len] = '\0';
+    a->perms = perms;
+    a->active = active;
+    return 0;
 }
 
 static int add_mount_unlocked(server_config_t *cfg, const char *name, const char *dir_path,
@@ -196,6 +277,17 @@ int config_save(server_config_t *cfg) {
         fprintf(fp, "%s = %s\n", cfg->mounts[i].name, cfg->mounts[i].raw_path);
     }
 
+    fprintf(fp, "\n[accounts]\n");
+    fprintf(fp, "# 格式: 用户名 = 密码,权限,激活(1/0)；权限用+连接: download upload mkdir delete power all，browse 表示仅浏览\n");
+    fprintf(fp, "# 未激活或密码为空的账号无法登录；主账号不受本节限制\n");
+    for (int i = 0; i < cfg->account_count; i++) {
+        char perms[128];
+        format_account_perms(cfg->accounts[i].perms, perms, sizeof(perms));
+        fprintf(fp, "%s = %s,%s,%d\n", cfg->accounts[i].username,
+                cfg->accounts[i].password, perms,
+                cfg->accounts[i].active ? 1 : 0);
+    }
+
     fclose(fp);
     cffs_mutex_unlock(&cfg->lock);
     return 0;
@@ -233,6 +325,7 @@ int config_load_or_create(server_config_t *cfg, const char *path) {
     }
 
     char section[64] = "server";
+    bool accounts_seen = false;
     char line[2560];
     while (fgets(line, sizeof(line), fp) != NULL) {
         char *s = str_trim(line);
@@ -244,6 +337,12 @@ int config_load_or_create(server_config_t *cfg, const char *path) {
                 *end = '\0';
                 char *sec = str_trim(s + 1);
                 snprintf(section, sizeof(section), "%s", sec);
+                /* The file defines accounts (even if empty): drop the
+                 * built-in guest default so deletions persist. */
+                if (strcmp(section, "accounts") == 0 && !accounts_seen) {
+                    cfg->account_count = 0;
+                    accounts_seen = true;
+                }
             }
             continue;
         }
@@ -293,6 +392,8 @@ int config_load_or_create(server_config_t *cfg, const char *path) {
                 cfg->hide_on_startup = parse_bool(val);
             } else if (strcmp(key, "show_tray_icon") == 0) {
                 cfg->show_tray_icon = parse_bool(val);
+            } else if (strcmp(key, "enable_hotkey") == 0) {
+                cfg->enable_hotkey = parse_bool(val);
             } else if (strcmp(key, "hotkey_modifiers") == 0) {
                 cfg->hotkey_modifiers = atoi(val);
             } else if (strcmp(key, "hotkey_vk") == 0) {
@@ -301,6 +402,8 @@ int config_load_or_create(server_config_t *cfg, const char *path) {
             }
         } else if (strcmp(section, "mounts") == 0) {
             add_mount_unlocked(cfg, key, val, false, NULL, 0);
+        } else if (strcmp(section, "accounts") == 0) {
+            parse_account_value(cfg, key, val);
         }
     }
 

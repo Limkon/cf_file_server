@@ -5,7 +5,19 @@
 #include "http.h"
 #include <stdbool.h>
 
-bool auth_check_request(const server_config_t *cfg, const http_request_t *req);
+/* Multi-account login. Returns -1 for the main account, >=0 for an extra
+ * account index, or AUTH_LOGIN_FAIL. user_out receives the authenticated
+ * username (or the attempted name when parseable, even on failure). */
+#define AUTH_LOGIN_FAIL (-100)
+int auth_login(const server_config_t *cfg, const http_request_t *req,
+               char *user_out, size_t user_sz);
+
+/* Effective ACCT_P_* permission bits for an authenticated request:
+ * main account (-1) maps the global allow_* switches (plus delete bits
+ * when delete_password is set); extra accounts get (account bits AND
+ * globals), with delete bits restored when delete_password is set. */
+unsigned auth_effective_perms(const server_config_t *cfg, int account_idx);
+
 int auth_send_challenge(sock_t client);
 
 /* Delete password: when cfg->delete_password is non-empty, every delete
