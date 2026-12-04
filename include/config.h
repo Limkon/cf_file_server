@@ -55,6 +55,11 @@ typedef struct {
     bool allow_power_control;
     /* Operation audit log switch (writes audit.log next to config file). */
     bool enable_audit_log;
+    /* Recycle bin: deletions move into <mount root>/.cffs_trash instead of
+     * being removed; entries older than trash_retention_days are purged on
+     * startup (0 = keep forever). */
+    bool enable_trash;
+    int trash_retention_days;
 
     /* Windows desktop application settings. */
     bool start_with_windows;

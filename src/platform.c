@@ -180,6 +180,13 @@ int fs_remove_utf8(const char *utf8_path) {
     return DeleteFileW(wpath) ? 0 : -1;
 }
 
+int fs_rename_utf8(const char *old_utf8, const char *new_utf8) {
+    wchar_t wold[CFFS_MAX_PATH], wnew[CFFS_MAX_PATH];
+    if (utf8_to_wide(old_utf8, wold, CFFS_MAX_PATH) != 0) return -1;
+    if (utf8_to_wide(new_utf8, wnew, CFFS_MAX_PATH) != 0) return -1;
+    return MoveFileW(wold, wnew) ? 0 : -1;
+}
+
 fs_dir_t *fs_opendir_utf8(const char *utf8_path) {
     wchar_t wpath[CFFS_MAX_PATH];
     wchar_t pattern[CFFS_MAX_PATH];
@@ -413,6 +420,10 @@ int fs_remove_utf8(const char *utf8_path) {
     if (lstat(utf8_path, &st) != 0) return -1;
     if (S_ISDIR(st.st_mode)) return rmdir(utf8_path);
     return unlink(utf8_path);
+}
+
+int fs_rename_utf8(const char *old_utf8, const char *new_utf8) {
+    return rename(old_utf8, new_utf8) == 0 ? 0 : -1;
 }
 
 fs_dir_t *fs_opendir_utf8(const char *utf8_path) {

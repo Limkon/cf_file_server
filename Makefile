@@ -8,6 +8,7 @@ SRCS := src/platform.c \
         src/http.c \
         src/audit.c \
         src/auth.c \
+        src/trash.c \
         src/search.c \
         src/render.c \
         src/handlers.c \

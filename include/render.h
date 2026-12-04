@@ -15,5 +15,6 @@ int render_directory_html(server_config_t *cfg, const http_request_t *req,
 int render_search_html(server_config_t *cfg, const http_request_t *req,
                        const char *base_vpath, const char *keyword,
                        const search_results_t *results, const char *err_msg, strbuf_t *out);
+int render_trash_html(server_config_t *cfg, const http_request_t *req, strbuf_t *out);
 
 #endif /* CFFS_RENDER_H */

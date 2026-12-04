@@ -3,6 +3,7 @@
 #include "auth.h"
 #include "handlers.h"
 #include "http.h"
+#include "trash.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -101,6 +102,17 @@ int server_run_forever(server_config_t *cfg) {
         printf("  操作审计日志   : 已启用 (%s)\n", audit_path);
     } else {
         printf("  操作审计日志   : 未启用 (可在 config.ini 设置 enable_audit_log)\n");
+    }
+    if (cfg->enable_trash) {
+        if (cfg->trash_retention_days > 0) {
+            printf("  回收站         : 已启用 (保留 %d 天，启动时自动清空超期条目)\n",
+                   cfg->trash_retention_days);
+        } else {
+            printf("  回收站         : 已启用 (永久保留)\n");
+        }
+        trash_auto_purge(cfg);
+    } else {
+        printf("  回收站         : 未启用 (删除将直接永久销毁)\n");
     }
     printf("  已挂载目录数   : %d 个\n", cfg->mount_count);
     for (int i = 0; i < cfg->mount_count; i++) {
