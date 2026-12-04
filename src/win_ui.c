@@ -42,6 +42,8 @@
 /* Client area is derived from the content, never hard-coded: frames span
  * UI_MARGIN-8 .. UI_RIGHT+8, so add a matching right margin. */
 #define UI_CLIENT_W    (UI_RIGHT + 8 + UI_MARGIN)  /* 498 */
+/* Rough starting height only: the real one comes from create_controls(), so a
+ * taller font or an extra line can never clip the status bar again. */
 #define UI_CLIENT_H    716
 
 /* 兼容极老 SDK：NOTIFYICON_VERSION_4 未定义时兜底 */
@@ -123,7 +125,11 @@ static BOOL CALLBACK set_child_font(HWND child, LPARAM font) {
     return TRUE;
 }
 
-static void apply_system_font(void) {
+/* Create the font once. Kept separate from applying it: the layout code needs
+ * the real metrics while it sizes text boxes, i.e. before any child exists to
+ * receive WM_SETFONT. */
+static void ensure_app_font(void) {
+    if (g_app_font) return;
     LOGFONTW lf = {0};
     lf.lfHeight = -14;
     lf.lfWeight = FW_NORMAL;
@@ -132,9 +138,33 @@ static void apply_system_font(void) {
     wcscpy(lf.lfFaceName, L"Microsoft YaHei UI");
     g_app_font = CreateFontIndirectW(&lf);
     if (!g_app_font) g_app_font = (HFONT)GetStockObject(DEFAULT_GUI_FONT);
+}
+
+static void apply_system_font(void) {
+    ensure_app_font();
     SendMessageW(g_hwnd, WM_SETFONT, (WPARAM)g_app_font, TRUE);
     EnumChildWindows(g_hwnd, set_child_font, (LPARAM)g_app_font);
 }
+
+/* Real line height of the app font. Multi-line STATIC boxes used to be sized
+ * with hard-coded numbers (56 for three lines), which clipped the last line as
+ * soon as the applied font was taller than the default one. Measuring keeps
+ * the text fully visible without freezing a too-generous height. */
+static int ui_line_height(int fallback) {
+    HDC hdc = GetDC(g_hwnd);
+    if (!hdc) return fallback;
+    HGDIOBJ old = g_app_font ? SelectObject(hdc, g_app_font) : NULL;
+    TEXTMETRICW tm;
+    int h = fallback;
+    if (GetTextMetricsW(hdc, &tm))
+        h = (int)tm.tmHeight + (int)tm.tmExternalLeading;
+    if (old) SelectObject(hdc, old);
+    ReleaseDC(g_hwnd, hdc);
+    return h > 0 ? h : fallback;
+}
+
+/* Height for a STATIC holding `lines` explicit \r\n lines (1px spare each). */
+#define UI_TEXT_H(lines) (ui_line_height(20) * (lines) + 4)
 
 static void utf8_to_wide(const char *src, wchar_t *dst, int cap) {
     if (!src || MultiByteToWideChar(CP_UTF8, 0, src, -1, dst, cap) <= 0) dst[0] = L'\0';
@@ -720,12 +750,14 @@ static void open_accounts_window(void) {
     acct_control(L"BUTTON", L"关闭", WS_TABSTOP, ax - 8 + 208, ay, 96, 28, ID_ACCT_CLOSE);
     ay += 28 + 10;
 
-    /* Two short lines; a single long line used to wrap into a clipped third. */
+    /* Two short lines sized by measured font metrics; a fixed 40px used to
+     * clip the second line. */
+    const int hint_h = UI_TEXT_H(2);
     acct_control(L"STATIC",
                  L"浏览/搜索对所有激活账号可用，其余权限还受主界面全局开关限制。\r\n"
                  L"未激活或密码为空的账号无法登录；与主账号同名时主账号优先。",
-                 WS_BORDER | SS_LEFT | SS_NOPREFIX, ax - 8, ay, acw, 40, 0);
-    ay += 40 + 8;
+                 WS_BORDER | SS_LEFT | SS_NOPREFIX, ax - 8, ay, acw, hint_h, 0);
+    ay += hint_h + 8;
 
     (void)aw;
     const int acct_client_w = (ax - 8) + acw + UI_MARGIN;
@@ -761,9 +793,10 @@ static void group_box(const wchar_t *text, int x, int y, int w, int h) {
     control(L"BUTTON", text, BS_GROUPBOX, x, y, w, h, 0);
 }
 
-static void create_controls(void) {
+static int create_controls(void) {
     /* Every frame advances y by its own computed height, so adding a row can
      * never overlap the next section. Row counts are passed to UI_SEC_H(). */
+    ensure_app_font();   /* metrics must be real before any text box is sized */
     const int sec_w = UI_RIGHT - UI_MARGIN + 16;
     int y = 8;
 
@@ -772,8 +805,8 @@ static void create_controls(void) {
     int iy = y + UI_CAP;
     label(L"监听地址:", UI_MARGIN, iy + 3, UI_LABEL_W);
     control(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL, UI_FIELD_X, iy, 168, UI_H, ID_BIND);
-    label(L"服务端口:", UI_FIELD_X + 178, iy + 3, 60);
-    control(L"EDIT", L"", WS_BORDER | ES_NUMBER, UI_FIELD_X + 240, iy, 76, UI_H, ID_PORT);
+    label(L"服务端口:", UI_FIELD_X + 174, iy + 3, 72);
+    control(L"EDIT", L"", WS_BORDER | ES_NUMBER, UI_FIELD_X + 248, iy, 76, UI_H, ID_PORT);
     iy += UI_ROW;
     label(L"页面标题:", UI_MARGIN, iy + 3, UI_LABEL_W);
     control(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL, UI_FIELD_X, iy, UI_FIELD_W, UI_H, ID_TITLE);
@@ -789,9 +822,9 @@ static void create_controls(void) {
     control(L"EDIT", L"", WS_BORDER | ES_PASSWORD | ES_AUTOHSCROLL, UI_FIELD_X, iy, UI_FIELD_W, UI_H, ID_PASS);
     iy += UI_ROW;
     label(L"删除密码:", UI_MARGIN, iy + 3, UI_LABEL_W);
-    control(L"EDIT", L"", WS_BORDER | ES_PASSWORD | ES_AUTOHSCROLL, UI_FIELD_X, iy, 176, UI_H, ID_DELPASS);
-    label(L"关机密码:", UI_FIELD_X + 186, iy + 3, 60);
-    control(L"EDIT", L"", WS_BORDER | ES_PASSWORD | ES_AUTOHSCROLL, UI_FIELD_X + 248, iy, 132, UI_H, ID_POWERPASS);
+    control(L"EDIT", L"", WS_BORDER | ES_PASSWORD | ES_AUTOHSCROLL, UI_FIELD_X, iy, 168, UI_H, ID_DELPASS);
+    label(L"关机密码:", UI_FIELD_X + 174, iy + 3, 72);
+    control(L"EDIT", L"", WS_BORDER | ES_PASSWORD | ES_AUTOHSCROLL, UI_FIELD_X + 250, iy, 124, UI_H, ID_POWERPASS);
     y += UI_SEC_H(3) + UI_SEC_GAP;
 
     /* ---- 功能权限（4 行：勾选项 2 行 + 回收站 2 行）---- */
@@ -808,8 +841,11 @@ static void create_controls(void) {
     iy += UI_ROW;
     label(L"保留天数:", UI_MARGIN, iy + 3, UI_LABEL_W);
     control(L"EDIT", L"", WS_BORDER | ES_NUMBER | WS_TABSTOP, UI_FIELD_X, iy, 64, UI_H, ID_TRASH_DAYS);
-    control(L"STATIC", L"天（0 = 永久保留；删除的文件先进回收站，可在网页还原）",
-            SS_LEFT, UI_FIELD_X + 72, iy + 3, UI_FIELD_W - 72, UI_H, -1);
+    /* Must stay on one line inside 308px: at 14px a full-width glyph is ~14px,
+     * so the previous 26-glyph sentence wrapped into a clipped second line.
+     * SS_ENDELLIPSIS is the fallback — an explicit "..." beats silent clipping. */
+    control(L"STATIC", L"天（0 = 永久保留，删除的文件可在网页还原）",
+            SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, UI_FIELD_X + 72, iy + 3, UI_FIELD_W - 72, UI_H, -1);
     y += UI_SEC_H(4) + UI_SEC_GAP;
 
     /* ---- 局域网 HTTPS（3 行）---- */
@@ -861,9 +897,13 @@ static void create_controls(void) {
         y += bh + 10;
     }
 
-    /* ---- 状态栏 ---- */
-    control(L"STATIC", L"服务状态：正在后台运行\r\n操作提示：关闭主界面只会隐藏程序。\r\n恢复界面：单击/双击托盘图标或按全局快捷键。",
-            WS_BORDER | SS_LEFT | SS_NOPREFIX, UI_MARGIN - 8, y, sec_w, 56, ID_STATUS);
+    /* ---- 状态栏（三行，高度按字体实测，绝不写死）---- */
+    {
+        const int th = UI_TEXT_H(3);
+        control(L"STATIC", L"服务状态：正在后台运行\r\n操作提示：关闭主界面只会隐藏程序。\r\n恢复界面：单击/双击托盘图标或按全局快捷键。",
+                WS_BORDER | SS_LEFT | SS_NOPREFIX, UI_MARGIN - 8, y, sec_w, th, ID_STATUS);
+        y += th + 8;
+    }
 
     apply_system_font();
 
@@ -891,6 +931,7 @@ static void create_controls(void) {
     refresh_hotkey_controls();
     update_status_text();
 
+    return y;
 }
 
 static void server_thread(void *unused) { (void)unused; server_run_forever(&g_cfg); }
@@ -1059,8 +1100,8 @@ int win_ui_run(void) {
     g_hwnd = CreateWindowExW(0, APP_CLASS, APP_TITLE, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
                               CW_USEDEFAULT, CW_USEDEFAULT, UI_CLIENT_W + 16, UI_CLIENT_H + 39, NULL, NULL, wc.hInstance, NULL);
     if (!g_hwnd) return 1;
-    create_controls();
-    resize_window_to_client(g_hwnd, UI_CLIENT_W, UI_CLIENT_H, FALSE);
+    const int client_h = create_controls() + 8;
+    resize_window_to_client(g_hwnd, UI_CLIENT_W, client_h, FALSE);
     add_tray();
     if (!apply_hotkey_from_cfg() && g_cfg.enable_hotkey) show_hotkey_register_failure();
     refresh_hotkey_controls();
