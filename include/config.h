@@ -33,6 +33,7 @@ typedef struct {
     bool start_with_windows;
     bool hide_on_startup;
     bool show_tray_icon;
+    bool enable_hotkey;
     int hotkey_modifiers;
     int hotkey_vk;
 

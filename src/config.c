@@ -23,6 +23,7 @@ void config_init_defaults(server_config_t *cfg) {
     cfg->start_with_windows = true;
     cfg->hide_on_startup = true;
     cfg->show_tray_icon = true;
+    cfg->enable_hotkey = true;
     cfg->hotkey_modifiers = 0x0001 | 0x0002; /* MOD_ALT | MOD_CONTROL */
     cfg->hotkey_vk = 'F';
     cffs_mutex_init(&cfg->lock);
@@ -157,6 +158,7 @@ int config_save(server_config_t *cfg) {
         "start_with_windows = %d\n"
         "hide_on_startup = %d\n"
         "show_tray_icon = %d\n"
+        "enable_hotkey = %d\n"
         "hotkey_modifiers = %d\n"
         "hotkey_vk = %d\n\n"
         "[mounts]\n"
@@ -177,6 +179,7 @@ int config_save(server_config_t *cfg) {
         cfg->start_with_windows ? 1 : 0,
         cfg->hide_on_startup ? 1 : 0,
         cfg->show_tray_icon ? 1 : 0,
+        cfg->enable_hotkey ? 1 : 0,
         cfg->hotkey_modifiers,
         cfg->hotkey_vk
     );
