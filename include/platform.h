@@ -34,6 +34,7 @@ typedef CRITICAL_SECTION cffs_mutex_t;
 #else
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <pthread.h>
 #include <sys/socket.h>
 #include <unistd.h>
