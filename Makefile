@@ -24,7 +24,7 @@ ifeq ($(OS),Windows_NT)
     TARGET   := cf_file_server.exe
     RES_OBJ  := app-resource.o
     WINDRES  ?= windres
-    LDFLAGS  := -lws2_32 -lshell32 -lcomctl32 -ladvapi32 -lbcrypt -s
+    LDFLAGS  := -lws2_32 -lshell32 -lcomctl32 -ladvapi32 -lbcrypt -lcomdlg32 -s
 all: $(TARGET)
 
 $(RES_OBJ): resources/resource.rc resources/app.ico include/resource.h
