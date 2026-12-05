@@ -216,6 +216,136 @@ static const char *FILEOP_JS =
     "  await fileopPost('action='+kind+'&path='+encodeURIComponent(target)+'&dest='+encodeURIComponent(dest));\n"
     "}\n";
 
+/* Grid (tile) view: the default listing. Tiles carry no action buttons — a
+ * right-click (or long-press on touch) opens a context menu instead, so the
+ * tiles stay clean. The detailed table remains available via the view switch. */
+static const char *GRID_CSS =
+    ".views{display:inline-flex;border:1px solid #cbd5e1;border-radius:8px;overflow:hidden;background:#fff}"
+    ".views button{border:0;background:transparent;padding:7px 12px;font-size:13px;font-weight:600;"
+    "color:#64748b;cursor:pointer;display:inline-flex;align-items:center;gap:5px}"
+    ".views button.on{background:#2563eb;color:#fff}"
+    ".tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:10px;margin-top:12px}"
+    ".tile{position:relative;background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:14px 8px 10px;"
+    "text-align:center;cursor:pointer;transition:.15s;user-select:none;-webkit-touch-callout:none}"
+    ".tile:hover{border-color:#93c5fd;transform:translateY(-1px);box-shadow:0 4px 14px rgba(15,23,42,.08)}"
+    ".tile.sel{border-color:#2563eb;background:#eff6ff}"
+    ".tile .t-ico{font-size:34px;line-height:1;display:block;margin-bottom:8px}"
+    ".tile .t-name{font-size:13px;font-weight:600;color:#0f172a;word-break:break-all;display:-webkit-box;"
+    "-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.35}"
+    ".tile .t-meta{font-size:11px;color:#94a3b8;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}"
+    ".tile .t-chk{position:absolute;top:7px;left:7px;width:15px;height:15px;margin:0;cursor:pointer;accent-color:#2563eb}"
+    ".ctx{position:fixed;z-index:60;min-width:168px;background:#fff;border:1px solid #e2e8f0;border-radius:10px;"
+    "box-shadow:0 12px 32px rgba(15,23,42,.18);padding:6px;display:none}"
+    ".ctx.open{display:block}"
+    ".ctx .ctx-hd{padding:6px 10px 8px;font-size:12px;font-weight:700;color:#0f172a;border-bottom:1px solid #f1f5f9;"
+    "margin-bottom:4px;word-break:break-all}"
+    ".ctx button{display:flex;width:100%;align-items:center;gap:9px;border:0;background:transparent;text-align:left;"
+    "padding:9px 10px;border-radius:7px;font-size:13px;color:#1e293b;cursor:pointer;font-weight:500}"
+    ".ctx button:hover{background:#f1f5f9}"
+    ".ctx button.danger{color:#dc2626}.ctx button.danger:hover{background:#fee2e2}"
+    "@media(max-width:768px){.tiles{grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:8px}"
+    ".tile{padding:12px 6px 8px}.tile .t-ico{font-size:28px}.ctx button{padding:12px 10px}}";
+
+/* Grid/tile view: default layout, view switch remembered across reloads,
+ * and a right-click (long-press on touch) context menu instead of inline
+ * action buttons. */
+static const char *GRID_JS =
+    "function currentView(){try{return localStorage.getItem('cffsView')==='list'?'list':'grid';}catch(e){return 'grid';}}\n"
+    "function applyView(v){\n"
+    "  var g=document.getElementById('gridView'),l=document.getElementById('listView');\n"
+    "  if(!g||!l)return;\n"
+    "  g.style.display=(v==='list')?'none':'grid';\n"
+    "  l.style.display=(v==='list')?'block':'none';\n"
+    "  var bg=document.getElementById('vGrid'),bl=document.getElementById('vList');\n"
+    "  if(bg)bg.classList.toggle('on',v!=='list');\n"
+    "  if(bl)bl.classList.toggle('on',v==='list');\n"
+    "}\n"
+    "function setView(v){try{localStorage.setItem('cffsView',v);}catch(e){}applyView(v);closeCtx();}\n"
+    "var ctxTile=null;\n"
+    "function closeCtx(){var m=document.getElementById('ctxMenu');if(m)m.classList.remove('open');ctxTile=null;}\n"
+    "function openCtx(tile,x,y){\n"
+    "  var m=document.getElementById('ctxMenu');if(!m)return;\n"
+    "  ctxTile=tile;\n"
+    "  document.getElementById('ctxName').textContent=tile.getAttribute('data-name')||'';\n"
+    "  var isDir=tile.getAttribute('data-isdir')==='1';\n"
+    "  m.querySelectorAll('button').forEach(function(b){\n"
+    "    var a=b.getAttribute('data-act'),show=true;\n"
+    /* rename/move/delete all remove the original entry, so they share the
+     * same right; without it the menu must not offer them at all. */
+    "    if(a==='open'||a==='select')show=true;\n"
+    "    else if(a==='delete'||a==='rename'||a==='move')show=tile.getAttribute('data-mod')==='1';\n"
+    "    else if(a==='share')show=tile.getAttribute('data-share')==='1';\n"
+    "    else if(a==='copy')show=tile.getAttribute('data-copy')==='1';\n"
+    "    else if(a==='download')show=!isDir&&tile.getAttribute('data-dl')==='1';\n"
+    "    b.style.display=show?'flex':'none';\n"
+    "  });\n"
+    "  m.classList.add('open');\n"
+    "  var r=m.getBoundingClientRect();\n"
+    "  if(x+r.width>innerWidth-8)x=innerWidth-r.width-8;\n"
+    "  if(y+r.height>innerHeight-8)y=Math.max(8,innerHeight-r.height-8);\n"
+    "  m.style.left=Math.max(8,x)+'px';m.style.top=Math.max(8,y)+'px';\n"
+    "}\n"
+    "function ctxAct(act){\n"
+    "  var t=ctxTile;closeCtx();if(!t)return;\n"
+    "  var path=t.getAttribute('data-path'),name=t.getAttribute('data-name');\n"
+    "  var isDir=t.getAttribute('data-isdir')==='1';\n"
+    "  var base={target:path,name:name,getAttribute:function(k){\n"
+    "    return {path:path,name:name,'data-target':path,'data-name':name,'data-label':name,\n"
+    "            'data-url':t.getAttribute('data-url')}[k];}};\n"
+    "  if(act==='open'){location.href=isDir?path:t.getAttribute('data-url');return;}\n"
+    "  if(act==='download'){location.href=t.getAttribute('data-url');return;}\n"
+    "  if(act==='select'){var c=t.querySelector('.selBox');if(c){c.checked=!c.checked;updateSelBar();}\n"
+    "    t.classList.toggle('sel',c&&c.checked);return;}\n"
+    "  if(act==='share'&&typeof shareItem==='function'){shareItem(base);return;}\n"
+    "  if(act==='rename'&&typeof renameItem==='function'){renameItem(base);return;}\n"
+    "  if(act==='move'&&typeof moveCopyItem==='function'){moveCopyItem(base,'move');return;}\n"
+    "  if(act==='copy'&&typeof moveCopyItem==='function'){moveCopyItem(base,'copy');return;}\n"
+    "  if(act==='delete'&&typeof deleteItem==='function'){deleteItem(base);return;}\n"
+    "}\n"
+    "\n";
+
+/* Split so no single literal exceeds the 4095-char ISO C minimum. */
+static const char *GRID_JS_INIT =
+    "function initGrid(){\n"
+    "  applyView(currentView());\n"
+    "  document.querySelectorAll('.tile').forEach(function(t){\n"
+    "    t.addEventListener('contextmenu',function(e){\n"
+    "      e.preventDefault();e.stopPropagation();openCtx(t,e.clientX,e.clientY);\n"
+    "    });\n"
+    /* Single click only dismisses the menu — opening on a single click makes
+     * the tiles feel twitchy, and the menu's 打开 covers that intent. */
+    "    t.addEventListener('click',function(e){\n"
+    "      if(e.target&&e.target.classList.contains('t-chk'))return;\n"
+    "      if(typeof closeCtx==='function')closeCtx();\n"
+    "    });\n"
+    "    t.addEventListener('dblclick',function(){\n"
+    "      var p=t.getAttribute('data-path');\n"
+    "      location.href=t.getAttribute('data-isdir')==='1'?p:t.getAttribute('data-url');\n"
+    "    });\n"
+    "    t.addEventListener('keydown',function(e){\n"
+    "      if(e.key==='Enter'){location.href=t.getAttribute('data-isdir')==='1'?t.getAttribute('data-path'):t.getAttribute('data-url');}\n"
+    "      if(e.key==='ContextMenu'||(e.shiftKey&&e.key==='F10')){\n"
+    "        e.preventDefault();var r=t.getBoundingClientRect();openCtx(t,r.left+20,r.top+20);}\n"
+    "    });\n"
+    "    var timer=null;\n"
+    "    t.addEventListener('touchstart',function(e){\n"
+    "      var p=e.touches[0];timer=setTimeout(function(){openCtx(t,p.clientX,p.clientY);},550);\n"
+    "    },{passive:true});\n"
+    "    ['touchend','touchmove','touchcancel'].forEach(function(ev){\n"
+    "      t.addEventListener(ev,function(){if(timer){clearTimeout(timer);timer=null;}},{passive:true});\n"
+    "    });\n"
+    "  });\n"
+    "  document.addEventListener('click',function(e){\n"
+    "    var m=document.getElementById('ctxMenu');\n"
+    "    if(m&&m.classList.contains('open')&&!m.contains(e.target))closeCtx();\n"
+    "  });\n"
+    "  document.addEventListener('keydown',function(e){if(e.key==='Escape')closeCtx();});\n"
+    "  window.addEventListener('scroll',function(){var m=document.getElementById('ctxMenu');\n"
+    "    if(m&&m.classList.contains('open'))closeCtx();},{passive:true});\n"
+    "}\n"
+    "if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',initGrid);\n"
+    "else initGrid();\n";
+
 /* Multi-select checkboxes + batch action bar (separate constant so no single
  * concatenated literal exceeds the 4095-char -Wpedantic limit). */
 static const char *SELECT_CSS =
@@ -235,6 +365,7 @@ static void append_html_head(strbuf_t *sb, const char *title) {
     sb_append_str(sb, COMMON_CSS);
     sb_append_str(sb, MOBILE_CSS);
     sb_append_str(sb, SELECT_CSS);
+    sb_append_str(sb, GRID_CSS);
     sb_append_str(sb, "</style></head><body><div class=\"wrap\">");
 }
 
@@ -403,6 +534,61 @@ static void render_breadcrumbs(strbuf_t *sb, const char *clean_vpath) {
     sb_append_str(sb, "</div>");
 }
 
+/* One grid tile. Actions are NOT rendered as buttons: the tile carries the
+ * data the context menu needs, keeping the grid clean as requested. */
+static void append_tile(strbuf_t *out, const server_config_t *cfg,
+                        const http_request_t *req, const fs_dirent_t *it,
+                        const char *item_vpath, const char *sz_str) {
+    /* data-mod tells the menu which entries to enable; it mirrors the rights
+     * the detailed view would render as buttons. */
+    bool need_del_pass = (cfg->delete_password[0] != '\0');
+    bool can_del = (it->is_dir && (req->acct_perms & ACCT_P_MKDIR) && (cfg->allow_mkdir || need_del_pass)) ||
+                   (!it->is_dir && (req->acct_perms & ACCT_P_DELETE) && (cfg->allow_delete || need_del_pass));
+    bool can_share = (it->is_dir && (req->acct_perms & ACCT_P_MKDIR)) ||
+                     (!it->is_dir && (req->acct_perms & ACCT_P_DOWNLOAD));
+    bool can_copy = (req->acct_perms & ACCT_P_MKDIR) != 0;
+    bool can_dl = (req->acct_perms & ACCT_P_DOWNLOAD) != 0;
+    (void)cfg;
+
+    sb_append_str(out, "<div class=\"tile\" tabindex=\"0\" data-path=\"");
+    sb_append_html_escaped(out, item_vpath);
+    sb_append_str(out, "\" data-name=\"");
+    sb_append_html_escaped(out, it->name);
+    sb_append_str(out, it->is_dir ? "\" data-isdir=\"1" : "\" data-isdir=\"0");
+    sb_append_str(out, can_del ? "\" data-mod=\"1" : "\" data-mod=\"0");
+    sb_append_str(out, can_share ? "\" data-share=\"1" : "\" data-share=\"0");
+    sb_append_str(out, can_copy ? "\" data-copy=\"1" : "\" data-copy=\"0");
+    sb_append_str(out, can_dl ? "\" data-dl=\"1" : "\" data-dl=\"0");
+    sb_append_str(out, "\" data-url=\"");
+    sb_append_url_encoded_path(out, item_vpath);
+    if (!it->is_dir) sb_append_str(out, "?dl=1");
+    sb_append_str(out, "\">");
+
+    sb_append_str(out, "<input type=\"checkbox\" class=\"selBox t-chk\" data-path=\"");
+    sb_append_html_escaped(out, item_vpath);
+    sb_append_str(out, "\" data-name=\"");
+    sb_append_html_escaped(out, it->name);
+    sb_append_str(out, it->is_dir ? "\" data-isdir=\"1" : "\" data-isdir=\"0");
+    sb_append_str(out, "\" data-url=\"");
+    sb_append_url_encoded_path(out, item_vpath);
+    if (!it->is_dir) sb_append_str(out, "?dl=1");
+    sb_append_str(out, "\" onchange=\"updateSelBar()\" onclick=\"event.stopPropagation()\">");
+
+    sb_append_str(out, "<span class=\"t-ico\">");
+    if (it->is_dir) {
+        sb_append_str(out, "&#128193;");
+    } else if (is_previewable_media(it->name)) {
+        sb_append_str(out, "&#127916;");
+    } else {
+        sb_append_str(out, guess_mime_type(it->name)[0] == 'i' ? "&#128444;" : "&#128196;");
+    }
+    sb_append_str(out, "</span><span class=\"t-name\">");
+    sb_append_html_escaped(out, it->name);
+    sb_append_str(out, "</span><span class=\"t-meta\">");
+    sb_append_str(out, it->is_dir ? "文件夹" : sz_str);
+    sb_append_str(out, "</span></div>");
+}
+
 static void render_selbar(strbuf_t *sb, server_config_t *cfg, const http_request_t *req) {
     bool can_del = (req->acct_perms & (ACCT_P_DELETE | ACCT_P_MKDIR)) && (cfg->allow_delete || cfg->allow_mkdir || cfg->delete_password[0] != 0);
     sb_append_str(sb, "<div class=\"selbar\" id=\"selBar\"><div class=\"selbar-inner\">"
@@ -478,6 +664,11 @@ int render_directory_html(server_config_t *cfg, const http_request_t *req, const
     if (req->acct_perms & (ACCT_P_DOWNLOAD | ACCT_P_MKDIR)) {
         sb_append_str(out, "<a class=\"btn\" href=\"/shares\">&#128279; 分享链接</a>");
     }
+    /* View switch: grid is the default, the detailed table stays available. */
+    sb_append_str(out,
+        "<div class=\"views\" role=\"group\" aria-label=\"视图切换\">"
+        "<button id=\"vGrid\" class=\"on\" onclick=\"setView('grid')\">&#9638; 网格</button>"
+        "<button id=\"vList\" onclick=\"setView('list')\">&#9776; 详细</button></div>");
     sb_append_str(out, "</div></div>");
 
     render_breadcrumbs(out, dir_res->clean_vpath);
@@ -491,7 +682,7 @@ int render_directory_html(server_config_t *cfg, const http_request_t *req, const
 
     /* Table */
     sb_append_str(out,
-        "<div class=\"card\"><table><thead><tr>"
+        "<div class=\"card\" id=\"listView\" style=\"display:none\"><table><thead><tr>"
         "<th><input type=\"checkbox\" class=\"selbox\" id=\"selAll\" onclick=\"toggleSelAll(this)\" title=\"全选/取消全选\">名称</th>"
         "<th style=\"width:110px\">大小</th>"
         "<th class=\"hide-sm\" style=\"width:155px\">修改时间</th>"
@@ -618,8 +809,36 @@ int render_directory_html(server_config_t *cfg, const http_request_t *req, const
         sb_append_str(out, "</div></td></tr>");
     }
 
-    free(items);
     sb_append_str(out, "</tbody></table></div>");
+
+    /* Grid view (default): same entries, no inline action buttons. */
+    sb_append_str(out, "<div class=\"tiles\" id=\"gridView\">");
+    for (size_t i = 0; i < count; i++) {
+        const fs_dirent_t *it = &items[i];
+        if (strcmp(it->name, CFFS_TRASH_DIR_NAME) == 0) continue;
+        char tv[CFFS_MAX_PATH + CFFS_MAX_NAME + 4];
+        snprintf(tv, sizeof(tv), "%s/%s", dir_res->clean_vpath, it->name);
+        char tsz[64] = "-";
+        if (!it->is_dir) format_human_size(it->size, tsz, sizeof(tsz));
+        append_tile(out, cfg, req, it, tv, tsz);
+    }
+    sb_append_str(out, "</div>");
+
+    /* Context menu for grid tiles: populated by tileContextMenu(). */
+    sb_append_str(out,
+        "<div class=\"ctx\" id=\"ctxMenu\" role=\"menu\">"
+        "<div class=\"ctx-hd\" id=\"ctxName\"></div>"
+        "<button data-act=\"open\" onclick=\"ctxAct('open')\">&#128193; 打开</button>"
+        "<button data-act=\"download\" onclick=\"ctxAct('download')\">&#11015; 下载</button>"
+        "<button data-act=\"share\" onclick=\"ctxAct('share')\">&#128279; 分享</button>"
+        "<button data-act=\"rename\" onclick=\"ctxAct('rename')\">&#9998; 重命名</button>"
+        "<button data-act=\"move\" onclick=\"ctxAct('move')\">&#10145; 移动</button>"
+        "<button data-act=\"copy\" onclick=\"ctxAct('copy')\">&#128203; 复制</button>"
+        "<button data-act=\"select\" onclick=\"ctxAct('select')\">&#9744; 选中</button>"
+        "<button data-act=\"delete\" class=\"danger\" onclick=\"ctxAct('delete')\">&#128465; 删除</button>"
+        "</div>");
+
+    free(items);
     render_selbar(out, cfg, req);
 
     /* Media Preview Modal */
@@ -655,9 +874,15 @@ int render_directory_html(server_config_t *cfg, const http_request_t *req, const
         ";\n"
         "function filterRows(){\n"
         "  const q = document.getElementById('qFilter').value.toLowerCase();\n"
+        /* Filter must cover whatever is on screen: rows in the detailed view,
+         * tiles in the grid view. */
         "  document.querySelectorAll('.frow').forEach(tr => {\n"
         "    const n = (tr.getAttribute('data-name')||'').toLowerCase();\n"
         "    tr.style.display = n.includes(q) ? '' : 'none';\n"
+        "  });\n"
+        "  document.querySelectorAll('.tile').forEach(t => {\n"
+        "    const n = (t.getAttribute('data-name')||'').toLowerCase();\n"
+        "    t.style.display = n.includes(q) ? '' : 'none';\n"
         "  });\n"
         "}\n"
         "function goSearch(allMounts){\n"
@@ -801,6 +1026,8 @@ int render_directory_html(server_config_t *cfg, const http_request_t *req, const
     sb_append_str(out, BATCH_JS);
     sb_append_str(out, FILEOP_JS);
     sb_append_str(out, SHARE_JS);
+    sb_append_str(out, GRID_JS);        /* needs the helpers above */
+    sb_append_str(out, GRID_JS_INIT);
     sb_append_str(out, "</script></div></body></html>");
 
     return 0;
