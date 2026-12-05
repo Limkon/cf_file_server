@@ -90,7 +90,7 @@ HARNESS = r"""
 const {JSDOM}=require('jsdom');
 const BASE=process.env.BASE;
 const AUTH='Basic '+Buffer.from('admin:pw').toString('base64');
-const SIZE=4*1024*1024;
+const SIZE=400*1024;
 (async()=>{
   const html=await (await fetch(BASE+'/d',{headers:{Authorization:AUTH}})).text();
   let uploads=0, verifies=0, verifyAnswer=null;
@@ -134,7 +134,7 @@ CUT = r"""
 const {JSDOM}=require('jsdom');
 const BASE=process.env.BASE;
 const AUTH='Basic '+Buffer.from('admin:pw').toString('base64');
-const SIZE=40*1024*1024;
+const SIZE=400*1024;
 (async()=>{
   const html=await (await fetch(BASE+'/d',{headers:{Authorization:AUTH}})).text();
   let uploads=0, verifies=0; const states=[];

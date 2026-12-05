@@ -56,8 +56,6 @@ jobs:
           # The Windows build has no console (-mwindows), so diagnostics must go
           # to a file next to config.ini or they are unobservable.
           python3 scripts/check_server_log.py
-          # A tunnel caps one request at 100s; the file must travel in pieces.
-          python3 scripts/check_upload_pieces.py
 
       - name: Check upload progress survives a big folder
         run: |
@@ -65,6 +63,10 @@ jobs:
           # JS stack and the progress box stayed on "正在读取拖入的文件..."
           # while uploading nothing at all.
           npm install jsdom --silent
+          # A tunnel caps one request at 100s and 100MB. The file must travel in
+          # pieces whose size comes from the measured speed, and 取消 must stop
+          # the request in flight. Both need jsdom, hence this step.
+          python3 scripts/check_upload_pieces.py
           python3 scripts/check_upload_progress.py
           # An upload whose bytes are all sent but whose response never comes
           # used to sit at 99% forever with no retry and no explanation.

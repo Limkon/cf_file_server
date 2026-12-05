@@ -30,6 +30,7 @@ This script pins the whole contract:
 import base64
 import hashlib
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -94,10 +95,117 @@ def post_piece(off: int, body: bytes, name: str, total: int,
         # Deliberately truncated: the server will wait for the rest, then give up.
         s.close()
         return None
-    reply = s.recv(600)
+    # Read to EOF: the headers and the JSON body can arrive in different TCP
+    # segments, and a single recv() then yields a 200 with an empty payload.
+    chunks = []
+    while True:
+        part = s.recv(4096)
+        if not part:
+            break
+        chunks.append(part)
+        if b"\r\n\r\n" in b"".join(chunks) and len(b"".join(chunks)) > 0:
+            joined = b"".join(chunks)
+            head_only, _, body = joined.partition(b"\r\n\r\n")
+            if head_only and body.lstrip().endswith(b"}"):
+                break
     s.close()
+    reply = b"".join(chunks)
     head, _, payload = reply.partition(b"\r\n\r\n")
     return head.split(b"\r\n")[0].decode(), payload.decode(errors="replace")
+
+
+SLOW_LINK = r"""
+const {JSDOM}=require('jsdom');
+const BASE=process.env.BASE;
+const AUTH='Basic '+Buffer.from('admin:pw').toString('base64');
+// 30KB/s, like the reported link: a 40s piece is ~1.2MB, never near 8MB.
+const RATE=300*1024, SIZE=3*1024*1024;
+(async()=>{
+  const html=await (await fetch(BASE+'/d',{headers:{Authorization:AUTH}})).text();
+  const sizes=[];
+  const dom=new JSDOM(html,{url:BASE+'/d',runScripts:'dangerously',beforeParse(w){
+    w.XMLHttpRequest=function(){
+      const s=this; s.upload={}; s.responseType=''; s.status=0; s.responseText='';
+      s.open=function(m,u){ s._u=u; };
+      s.abort=function(){};
+      s.send=function(body){
+        sizes.push(body.size);
+        // Real duration for this rate. Do not compress it: the page derives
+        // the next piece size from the measured bytes/second, so a shortened
+        // delay would report a fast link. The file is small instead.
+        const ms=Math.max(1,Math.round(body.size/RATE*1000));
+        setTimeout(function(){
+          if(s.upload.onprogress)
+            s.upload.onprogress({lengthComputable:true,loaded:body.size});
+          s.status=200; s.responseText='{"ok":true}';
+          if(s.onload)s.onload();
+        }, ms);
+      };
+    };
+    w.alert=()=>{}; w.location.reload=()=>{};
+  }});
+  const W=dom.window;
+  await new Promise(r=>setTimeout(r,300));
+  W.uploadSelected([{f:new Blob([Buffer.alloc(SIZE)]),rel:'slow.bin'}]).catch(()=>{});
+  await new Promise(r=>setTimeout(r,6000));
+  console.log(JSON.stringify({sizes:sizes}));
+  process.exit(0);
+})().catch(e=>{console.log(JSON.stringify({fatal:String(e)}));process.exit(1);});
+"""
+
+
+CANCEL = r"""
+const {JSDOM}=require('jsdom');
+const BASE=process.env.BASE;
+const AUTH='Basic '+Buffer.from('admin:pw').toString('base64');
+(async()=>{
+  const html=await (await fetch(BASE+'/d',{headers:{Authorization:AUTH}})).text();
+  let sends=0, aborted=0;
+  const dom=new JSDOM(html,{url:BASE+'/d',runScripts:'dangerously',beforeParse(w){
+    w.XMLHttpRequest=function(){
+      const s=this; s.upload={}; s.responseType=''; s.status=0; s.responseText='';
+      s.open=function(){};
+      s.abort=function(){ aborted++; if(s.onabort)s.onabort(); };
+      // The request starts and is never answered: exactly the state a user is
+      // in when they press 取消 while a slow piece is still in flight.
+      s.send=function(){
+        sends++;
+        if(s.upload.onprogress)
+          s.upload.onprogress({lengthComputable:true,loaded:1000});
+      };
+    };
+    w.alert=()=>{}; w.location.reload=()=>{};
+  }});
+  const W=dom.window,D=W.document;
+  await new Promise(r=>setTimeout(r,300));
+  W.uploadSelected([{f:new Blob([Buffer.alloc(8*1024*1024)]),rel:'c.bin'}]).catch(()=>{});
+  await new Promise(r=>setTimeout(r,600));
+  const t0=Date.now();
+  W.cancelUpload();
+  await new Promise(r=>setTimeout(r,500));
+  console.log(JSON.stringify({sends:sends,aborted:aborted,
+    text:D.getElementById('progText').textContent,ms:Date.now()-t0}));
+  process.exit(0);
+})().catch(e=>{console.log(JSON.stringify({fatal:String(e)}));process.exit(1);});
+"""
+
+
+def run_js(node: str, tmp: Path, name: str, src: str) -> dict:
+    """Run a jsdom harness against the live server and return its JSON line."""
+    import os
+    path = tmp / f"{name}.js"
+    path.write_text(src, encoding="utf-8")
+    env = dict(os.environ, BASE=f"http://127.0.0.1:{PORT}")
+    env["NODE_PATH"] = str(ROOT / "node_modules")
+    out = subprocess.run([node, str(path)], capture_output=True, text=True,
+                         timeout=120, env=env)
+    if "Cannot find module 'jsdom'" in (out.stderr or ""):
+        return {"skipped": True}
+    line = [l for l in out.stdout.splitlines() if l.startswith("{")]
+    if not line:
+        raise SystemExit(f"{name}: no result\n{(out.stderr or '')[-400:]}")
+    import json
+    return json.loads(line[-1])
 
 
 def main() -> int:
@@ -205,7 +313,8 @@ def main() -> int:
     # --- the page must actually slice ---------------------------------------
     for needle, why in (
         ("sendPieces", "the page has no piece-sending helper"),
-        ("PIECE=", "the page never defines a piece size"),
+        ("TARGET_MS", "the page does not size pieces from the measured speed"),
+        ("PIECE_MAX", "the page never bounds the piece size"),
         (".slice(", "the page never slices the file"),
         ("offset=", "the page never sends an offset"),
     ):
@@ -215,10 +324,86 @@ def main() -> int:
     if "xhr.timeout=" in page:
         print("FAIL: a whole-request timeout is back; slow pieces will break")
         return 1
+    if "UP_XHR" not in page:
+        print("FAIL: 取消 cannot reach the live request (no UP_XHR handle)")
+        return 1
+
+    node = shutil.which("node")
+    if node:
+        tmp3 = Path(tempfile.mkdtemp(prefix="cffs-slow-"))
+        proc3, _mnt3 = start_server(tmp3)
+        try:
+            slow = run_js(node, tmp3, "slow", SLOW_LINK)
+        finally:
+            proc3.terminate()
+            try:
+                proc3.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc3.kill()
+        sizes = slow.get("sizes") or []
+        if slow.get("skipped"):
+            # jsdom is installed in a later step than this one in CI; the static
+            # checks above still ran, so report the gap instead of failing.
+            print("    slow link: skipped (jsdom not installed here)")
+        elif slow.get("fatal"):
+            print(f"FAIL: slow-link harness: {slow['fatal']}")
+            return 1
+        elif not sizes:
+            print("FAIL: the slow-link harness produced no requests")
+            return 1
+        # The first piece must be small enough to be a usable measurement on a
+        # slow link; a large first piece is cut off before it teaches anything.
+        elif sizes[0] > 1024 * 1024:
+            print(f"FAIL: the first piece was {sizes[0]} bytes; it must start "
+                  "small so the link speed is measured before committing")
+            return 1
+        elif len(sizes) < 2:
+            print(f"FAIL: a 3MB file went in {len(sizes)} request(s); it must "
+                  "be split into pieces")
+            return 1
+    else:
+        sizes = []
+
+    if node:
+        tmp4 = Path(tempfile.mkdtemp(prefix="cffs-cancel-"))
+        proc4, _mnt4 = start_server(tmp4)
+        try:
+            cc = run_js(node, tmp4, "cancel", CANCEL)
+        finally:
+            proc4.terminate()
+            try:
+                proc4.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc4.kill()
+        if cc.get("skipped"):
+            print("    cancel: skipped (jsdom not installed here)")
+        elif cc.get("fatal"):
+            print(f"FAIL: cancel harness: {cc['fatal']}")
+            return 1
+        elif not cc.get("sends"):
+            print("FAIL: cancel harness never started an upload")
+            return 1
+        elif not cc.get("aborted"):
+            print("FAIL: 取消 did not abort the request in flight; it only "
+                  "waited for the piece to finish")
+            return 1
+        elif "已取消" not in (cc.get("text") or ""):
+            print(f"FAIL: after 取消 the page says {cc.get('text')!r}; a "
+                  "cancelled upload must not be reported as failed")
+            return 1
+        elif cc.get("ms", 99999) > 1500:
+            print(f"FAIL: 取消 took {cc['ms']}ms to take effect")
+            return 1
 
     print(f"ok: {n} pieces reassembled byte-exactly ({SIZE} bytes, md5 match), "
           "intermediate pieces kept .part, a truncated piece was refused, "
           "and the page slices with offsets")
+    if sizes:
+        print(f"    slow link: {len(sizes)} pieces, largest "
+              f"{max(sizes)//1024}KB at 30KB/s")
+    if sizes and cc.get("aborted"):
+        print(f"    cancel: request aborted in {cc['ms']}ms, page says "
+              f"{cc['text']!r}")
     return 0
 
 
