@@ -93,6 +93,9 @@ jobs:
       - name: Install MinGW-w64
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
 
+      - name: Check UI control geometry fits the windows
+        run: python3 scripts/check_ui_geometry.py
+
       - name: Check UI macros are defined before use
         run: python3 scripts/check_ui_macros.py
 
