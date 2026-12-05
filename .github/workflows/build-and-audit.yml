@@ -47,6 +47,9 @@ jobs:
           # Windows (antivirus). That move must not sit before the response.
           python3 scripts/check_upload_finish.py
           python3 scripts/check_upload_timing.py
+          # The .part -> final move runs on a background thread that logs the
+          # success; the request must not log it a second time.
+          python3 scripts/check_audit_once.py
 
       - name: Check upload progress survives a big folder
         run: |

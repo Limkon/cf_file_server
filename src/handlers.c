@@ -819,7 +819,15 @@ static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_
     }
     if (!queued) {
         /* No thread available: finish inline so the file still appears, even
-         * if that means waiting out the antivirus scan here. */
+         * if that means waiting out the antivirus scan here. This is the ONLY
+         * other place that may log the success.
+         *
+         * The unconditional audit line that used to sit below this block was
+         * left over from before the move went onto a background thread. Once
+         * the thread also logged, every upload produced TWO identical entries
+         * a second apart-in-nothing: same second, same byte count. On a 6MB
+         * file that is impossible by definition, and it was visible in the
+         * user's own audit.log from 16:59 onwards. */
         fs_remove_utf8(target_real);
         if (fs_rename_utf8(temp_real, target_real) != 0) {
             fs_remove_utf8(temp_real);
@@ -827,12 +835,12 @@ static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_
                       temp_real, "MOVE_FAILED");
             return;
         }
-    }
-    {
-        char detail[1024];
-        snprintf(detail, sizeof(detail), "%s/%s +%llu字节", vpath, fname,
-                 (unsigned long long)(req->content_length));
-        audit_log(cfg, req->client_ip, req->auth_user, "UPLOAD", detail, "OK");
+        {
+            char detail[1024];
+            snprintf(detail, sizeof(detail), "%s/%s +%llu字节", vpath, fname,
+                     (unsigned long long)(req->content_length));
+            audit_log(cfg, req->client_ip, req->auth_user, "UPLOAD", detail, "OK");
+        }
     }
 }
 
