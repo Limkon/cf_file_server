@@ -50,6 +50,9 @@ jobs:
           # The .part -> final move runs on a background thread that logs the
           # success; the request must not log it a second time.
           python3 scripts/check_audit_once.py
+          # A lost reply must not resend the whole file; the client asks
+          # /api/verify first and stops when the bytes already landed.
+          python3 scripts/check_upload_verify.py
 
       - name: Check upload progress survives a big folder
         run: |

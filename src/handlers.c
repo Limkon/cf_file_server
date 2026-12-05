@@ -751,10 +751,24 @@ static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_
     {
         double secs = (double)(platform_monotonic_ms() - up_t0) / 1000.0;
         if (secs < 0.001) secs = 0.001;
-        fprintf(stderr, "[上传] 接收完成 %s: %llu 字节 / %.2f 秒 = %.2f MB/s <- %s\n%s",
+        fprintf(stderr, "[上传] 接收完成 %s: %llu 字节 / %.2f 秒 = %.2f MB/s <- %s\n",
                 fname, (unsigned long long)written, secs,
-                (double)written / 1048576.0 / secs, req->client_ip,
-                write_ok ? "" : "[上传] 上行提前中断（客户端或链路断开）\n");
+                (double)written / 1048576.0 / secs, req->client_ip);
+        /* On a broken transfer the byte counts are the whole diagnosis:
+         *   received 0                 -> the request never started reaching us
+         *   0 < received < wanted      -> the link or the tunnel cut it mid-body
+         *   received == wanted         -> the body arrived; the reply was lost
+         * Printing the shortfall turns "it failed" into a statement about where. */
+        if (!write_ok) {
+            fprintf(stderr, "[上传] 上行提前中断 %s: 已收 %llu / 应为 %llu 字节，缺 %llu"
+                            "（差 %.1f%%）<- %s\n",
+                    fname, (unsigned long long)written,
+                    (unsigned long long)want_total,
+                    (unsigned long long)(want_total > written ? want_total - written : 0),
+                    want_total ? 100.0 * (double)(want_total > written ? want_total - written : 0) /
+                                 (double)want_total : 0.0,
+                    req->client_ip);
+        }
         fflush(stderr);
     }
 
@@ -842,6 +856,95 @@ static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_
             audit_log(cfg, req->client_ip, req->auth_user, "UPLOAD", detail, "OK");
         }
     }
+}
+
+/* GET/POST /api/verify?path=<dir>&name=<file>&size=<n>[&total=<n>]
+ *
+ * "Did my file actually arrive?" Without it the browser has only a yes/no
+ * answer to a request that may have failed AFTER the bytes landed, and its only
+ * recovery move is to resend the whole file -- the 0%..99%..0%..99% loop the
+ * user reported. Resending is also what produced a second audit entry when the
+ * first attempt had in fact succeeded.
+ *
+ * Deliberately read-only: no session bookkeeping, no side effects. It answers
+ * with the on-disk state so the client can decide to stop.
+ *
+ *   {"ok":true,"exists":true,"size":N,"name":"final name"}
+ *
+ * "exists" is true when a file with exactly the requested size sits there. The
+ * final name may differ from the requested one ("name (1).ext" when overwrite
+ * is off), so the client passes the name the server echoed back, and this
+ * handler also reports the size it actually found. */
+static void handle_api_verify(server_config_t *cfg, sock_t client, const http_request_t *req) {
+    char vpath[CFFS_MAX_PATH] = {0};
+    char name[CFFS_MAX_NAME] = {0};
+    char size_str[32] = {0};
+    if (query_get_param(req->query, "path", vpath, sizeof(vpath)) != 0) {
+        snprintf(vpath, sizeof(vpath), "/");
+    }
+    if (query_get_param(req->query, "name", name, sizeof(name)) != 0 || name[0] == '\0') {
+        send_json_err(client, 400, "参数不完整");
+        return;
+    }
+    unsigned long long want_size = 0;
+    bool have_size = (query_get_param(req->query, "size", size_str, sizeof(size_str)) == 0);
+    if (have_size) want_size = strtoull(size_str, NULL, 10);
+
+    resolved_path_t dir_res;
+    if (path_guard_resolve(cfg, vpath, &dir_res) != 0) {
+        send_json_err(client, 404, "目录不存在或不在挂载范围内");
+        return;
+    }
+
+    /* The name may carry sub-directories, exactly like the upload it verifies. */
+    char fname[CFFS_MAX_NAME];
+    snprintf(fname, sizeof(fname), "%s", name);
+    char walk_real[CFFS_MAX_PATH];
+    snprintf(walk_real, sizeof(walk_real), "%s", dir_res.real_path);
+    char seg_buf[CFFS_MAX_NAME];
+    snprintf(seg_buf, sizeof(seg_buf), "%s", fname);
+    char *save = NULL;
+    char *seg = str_next_tok(seg_buf, "/\\", &save);
+    while (seg) {
+        char *next = str_next_tok(NULL, "/\\", &save);
+        if (!next) {
+            snprintf(fname, sizeof(fname), "%s", seg);
+            break;
+        }
+        if (seg[0] == '\0' || strcmp(seg, ".") == 0 || strcmp(seg, "..") == 0) {
+            send_json_err(client, 400, "路径包含非法目录名");
+            return;
+        }
+        char child_real[CFFS_MAX_PATH];
+        if (path_guard_join_child(cfg, &dir_res, seg, child_real, sizeof(child_real)) != 0) {
+            send_json_err(client, 400, "路径包含非法目录名");
+            return;
+        }
+        snprintf(walk_real, sizeof(walk_real), "%s", child_real);
+        seg = next;
+    }
+
+    char target_real[CFFS_MAX_PATH];
+    if (path_guard_join_child(cfg, &dir_res, fname, target_real, sizeof(target_real)) != 0) {
+        send_json_err(client, 400, "文件名包含非法字符");
+        return;
+    }
+    (void)walk_real;
+
+    strbuf_t sb;
+    sb_init(&sb, 192);
+    fs_info_t st;
+    bool exists = (fs_stat_utf8(target_real, &st) == 0 && st.exists && !st.is_dir);
+    uint64_t found = exists ? st.size : 0;
+    bool sized_ok = exists && (!have_size || found == (uint64_t)want_size);
+    sb_append_str(&sb, "{\"ok\":true,\"exists\":");
+    sb_append_str(&sb, sized_ok ? "true" : "false");
+    sb_appendf(&sb, ",\"size\":%llu,\"present\":%s,\"name\":\"",
+               (unsigned long long)found, exists ? "true" : "false");
+    sb_append_json_escaped(&sb, fname);
+    sb_append_str(&sb, "\"}");
+    http_send_json(client, 200, sb.data);
+    sb_free(&sb);
 }
 
 static void handle_api_mkdir(server_config_t *cfg, sock_t client, const http_request_t *req) {
@@ -1731,6 +1834,10 @@ void handle_http_request(server_config_t *cfg, sock_t client, http_request_t *re
     if (strcmp(req->method, "POST") == 0) {
         if (strcmp(req->path, "/api/upload") == 0) {
             handle_api_upload(cfg, client, req);
+            return;
+        }
+        if (strcmp(req->path, "/api/verify") == 0) {
+            handle_api_verify(cfg, client, req);
             return;
         }
         if (strcmp(req->path, "/api/mkdir") == 0) {
