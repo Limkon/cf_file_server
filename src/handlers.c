@@ -1,5 +1,6 @@
 #include "handlers.h"
 #include "audit.h"
+#include "log.h"
 #include "auth.h"
 #include "path_guard.h"
 #include "render.h"
@@ -147,8 +148,7 @@ static void upload_finish_fn(void *arg) {
     }
     fs_remove_utf8(job->temp_real);
     audit_log_simple(job->client_ip, job->user, "UPLOAD", job->detail, "MOVE_FAILED");
-    fprintf(stderr, "[警告] 上传文件保存失败（目标可能被占用）: %s\n", job->target_real);
-    fflush(stderr);
+    log_msg("[警告] 上传文件保存失败（目标可能被占用）: %s\n", job->target_real);
     free(job);
 }
 
@@ -698,9 +698,8 @@ static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_
     /* Console breadcrumb: with a tunnel in front, "stuck at 99%" is either
      * "the request never arrived" or "it arrived and the finish stalled".
      * Printing on entry tells the two apart without a debugger. */
-    fprintf(stderr, "[上传] 开始接收 %s (%llu 字节) <- %s\n", fname,
+    log_msg("[上传] 开始接收 %s (%llu 字节) <- %s\n", fname,
             (unsigned long long)req->content_length, req->client_ip);
-    fflush(stderr);
 
     /* Timing breadcrumb. Without it a slow upload is unattributable: a tunnel
      * that needs 90s for 10MB and a server that is slow to write look exactly
@@ -751,7 +750,7 @@ static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_
     {
         double secs = (double)(platform_monotonic_ms() - up_t0) / 1000.0;
         if (secs < 0.001) secs = 0.001;
-        fprintf(stderr, "[上传] 接收完成 %s: %llu 字节 / %.2f 秒 = %.2f MB/s <- %s\n",
+        log_msg("[上传] 接收完成 %s: %llu 字节 / %.2f 秒 = %.2f MB/s <- %s\n",
                 fname, (unsigned long long)written, secs,
                 (double)written / 1048576.0 / secs, req->client_ip);
         /* On a broken transfer the byte counts are the whole diagnosis:
@@ -760,7 +759,7 @@ static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_
          *   received == wanted         -> the body arrived; the reply was lost
          * Printing the shortfall turns "it failed" into a statement about where. */
         if (!write_ok) {
-            fprintf(stderr, "[上传] 上行提前中断 %s: 已收 %llu / 应为 %llu 字节，缺 %llu"
+            log_msg("[上传] 上行提前中断 %s: 已收 %llu / 应为 %llu 字节，缺 %llu"
                             "（差 %.1f%%）<- %s\n",
                     fname, (unsigned long long)written,
                     (unsigned long long)want_total,
@@ -769,7 +768,6 @@ static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_
                                  (double)want_total : 0.0,
                     req->client_ip);
         }
-        fflush(stderr);
     }
 
     if (!write_ok) {
