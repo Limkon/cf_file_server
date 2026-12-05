@@ -282,16 +282,38 @@ static const char *UPLOAD_JS_X =
          * Each piece is its own request with its own 100s budget, and a failure
          * only resends that piece. The server appends by "offset" and renames
          * ".part" into place after the final piece. */
+        /* Piece size adapts to the measured speed.
+         *
+         * A fixed 10MB piece assumes the link can push 10MB inside the tunnel's
+         * 100-second request budget, i.e. 100KB/s. The user's log showed
+         * 0.03MB/s (about 30KB/s), where 100 seconds carries only 3MB -- so a
+         * fixed piece was cut off exactly like the single request it replaced.
+         *
+         * Each piece is therefore sized from the speed actually observed so far,
+         * with a wide safety margin (~40s of data), clamped to [256KB, 8MB].
+         * Once a piece succeeds the estimate is refined, so a link that starts
+         * slow and speeds up stops sending tiny pieces. */
+        "var PIECE_MIN=256*1024,PIECE_MAX=8*1024*1024,TARGET_MS=40000;\n"
         "async function sendPieces(f,totalSize,onBytes,onRetry,onVerify,urlFor){\n"
-        "  var PIECE=10*1024*1024,off=0,res=null;\n"
+        "  var off=0,res=null,bps=0,piece=512*1024;\n"
         "  while(off<totalSize){\n"
         "    if(typeof UP_CANCEL!=='undefined'&&UP_CANCEL)break;\n"
-        "    var end=Math.min(off+PIECE,totalSize);\n"
+        "    var end=Math.min(off+piece,totalSize);\n"
         "    var isFirst=(off===0),isLast=(end>=totalSize),base=off;\n"
+        "    var t0=Date.now(),sentMax=0;\n"
         "    var r=await upChunk(urlFor(off,isFirst?0:1),f.slice(off,end),3,\n"
-        "      function(sent){onBytes(base+sent);},onRetry,\n"
+        "      function(sent){if(sent>sentMax)sentMax=sent;onBytes(base+sent);},onRetry,\n"
         "      isLast?onVerify:function(cb){cb(false);});\n"
         "    if(!r)return null;\n"
+        "    /* Refine the rate estimate from this piece; then pick the next size. */\n"
+        "    var dt=Math.max((Date.now()-t0)/1000,0.2);\n"
+        "    var have=sentMax||(end-off);\n"
+        "    var cur=have/dt;\n"
+        "    bps=(bps>0)?Math.min(cur,bps*1.5+cur*0.5):cur;\n"
+        "    if(bps<1024)bps=1024;\n"
+        "    piece=Math.floor(bps*(TARGET_MS/1000));\n"
+        "    if(piece<PIECE_MIN)piece=PIECE_MIN;\n"
+        "    if(piece>PIECE_MAX)piece=PIECE_MAX;\n"
         "    off=end;res=r;\n"
         "  }\n"
         "  return res;\n"
@@ -320,6 +342,7 @@ static const char *UPLOAD_JS_X =
         "    var a=0;\n"
         "    function attempt(){\n"
         "      var xhr=new XMLHttpRequest();\n"
+        "      window.UP_XHR=xhr;\n"
         "      xhr.open('POST',url,true);\n"
         "      xhr.responseType='text';\n"
         /* No xhr.timeout: that timer covers the WHOLE request, not idleness, so
@@ -336,7 +359,8 @@ static const char *UPLOAD_JS_X =
         "          retry('长时间无进展');\n"
         "        }\n"
         "      },1000);\n"
-        "      function stop(){dead=true;clearInterval(wd);}\n"
+        "      function stop(){dead=true;clearInterval(wd);\n"
+        "        if(window.UP_XHR===xhr)window.UP_XHR=null;}\n"
         "      if(xhr.upload&&onBytes){\n"
         "        xhr.upload.onprogress=function(ev){\n"
         "          if(ev.lengthComputable){lastActive=Date.now();onBytes(ev.loaded);}\n"
@@ -354,7 +378,12 @@ static const char *UPLOAD_JS_X =
         "      };\n"
         "      xhr.onerror=function(){stop();retry('网络中断');};\n"
         "      xhr.ontimeout=function(){stop();retry('响应超时');};\n"
-        "      xhr.onabort=function(){stop();};\n"
+        "      xhr.onabort=function(){stop();\n"
+        /* A user cancel resolves the upload as "stopped", never as a retry: the
+         * old code fell through to a retry, which is why cancelling looked
+         * like it did nothing. */
+        "        if(UP_CANCEL){resolve(null);return;}\n"
+        "        retry('连接已中断');};\n"
         /* Bytes still moving counts as progress too: a slow tunnel must not be
          * mistaken for a dead one. */
         "      xhr.upload.onloadstart=function(){lastActive=Date.now();};\n"
@@ -385,6 +414,11 @@ static const char *UPLOAD_JS_X =
 
 static const char *UPLOAD_JS =
         "var UP_CANCEL=false;\n"
+        /* The XHR that is currently sending a piece. Cancelling used to only
+         * set a flag, which the piece loop checked BETWEEN pieces -- so on a
+         * slow link (a 40s piece) the button appeared dead for the whole piece.
+         * Keeping the live request lets 取消 abort it at once. */
+        "var UP_XHR=null;\n"
         /* Give up on an upload only after this long with device-visible
          * progress. It bounds a dead link without capping a slow transfer. */
         "function upEl(id){return document.getElementById(id);}\n"
@@ -394,7 +428,6 @@ static const char *UPLOAD_JS =
         "  upEl('progText').textContent=msg;\n"
         "  upEl('progBar').style.width=(pct||0)+'%';\n"
         "}\n"
-        "function cancelUpload(){UP_CANCEL=true;}\n"
         /* XMLHttpRequest instead of fetch(): its upload.progress event is the
          * only portable way to see a chunk's bytes leave. With fetch() the bar
          * jumped once per 20MB chunk, so a slow single-chunk upload looked
@@ -520,9 +553,18 @@ static const char *UPLOAD_JS =
         "    }\n"
         "  }\n"
         "  if(skipped>0)failed.push(skipped+' 个空文件夹已跳过');\n"
+        "  upSummary(failed);\n"
+        "}\n";
+
+/* Upload UI wiring (kept apart: one literal must stay under 4095 bytes). */
+static const char *UPLOAD_JS_UI =
         /* A big folder can fail on hundreds of files: listing every one used
          * to turn the progress line into an unreadable wall of text and push
-         * the layout around. Show the count plus the first few reasons. */
+         * the layout around. Show the count plus the first few reasons.
+         * A cancelled upload is not a failure either: reporting "N 项失败"
+         * right after 取消 is what made the button look dead. */
+        "function upSummary(failed){\n"
+        "  if(UP_CANCEL){upShow('已取消上传',0);return;}\n"
         "  if(failed.length){\n"
         "    var head=failed.slice(0,3).join('；');\n"
         "    var more=failed.length>3?' 等 '+(failed.length-3)+' 项':'';\n"
@@ -530,10 +572,14 @@ static const char *UPLOAD_JS =
         "  }\n"
         "  else{upShow('上传完成，正在刷新...',100);}\n"
         "  setTimeout(function(){location.reload();},failed.length?1800:400);\n"
-        "}\n";
-
-/* Upload UI wiring (kept apart: one literal must stay under 4095 bytes). */
-static const char *UPLOAD_JS_UI =
+        "}\n"
+        /* Kept here (not with the rest of the upload JS) to stay under the
+         * 4095-byte literal limit. Aborts the live request, not just a flag. */
+        "function cancelUpload(){\n"
+        "  UP_CANCEL=true;\n"
+        "  if(window.UP_XHR){try{window.UP_XHR.abort();}catch(e){}}\n"
+        "  upShow('已取消上传',0);\n"
+        "}\n"
         "function pickFolder(){\n"
         "  var inp=upEl('folderPicker');if(inp)inp.click();\n"
         "}\n"

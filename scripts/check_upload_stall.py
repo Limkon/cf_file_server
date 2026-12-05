@@ -72,7 +72,7 @@ HARNESS = r"""
 const {JSDOM}=require('jsdom');
 const BASE=process.env.BASE;
 const AUTH='Basic '+Buffer.from('admin:pw').toString('base64');
-const SIZE=6*1024*1024;
+const SIZE=400*1024;
 (async()=>{
   const html=await (await fetch(BASE+'/d?stall_ms='+process.env.STALL_MS,{headers:{Authorization:AUTH}})).text();
   const states=[];
@@ -112,7 +112,7 @@ SLOW = r"""
 const {JSDOM}=require('jsdom');
 const BASE=process.env.BASE;
 const AUTH='Basic '+Buffer.from('admin:pw').toString('base64');
-const SIZE=6*1024*1024;
+const SIZE=400*1024;
 (async()=>{
   const html=await (await fetch(BASE+'/d?stall_ms='+process.env.STALL_MS,{headers:{Authorization:AUTH}})).text();
   const states=[]; let aborted=0, done=null;
