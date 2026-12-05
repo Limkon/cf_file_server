@@ -44,6 +44,11 @@
 #define UI_CLIENT_W    (UI_RIGHT + 8 + UI_MARGIN)  /* 498 */
 /* Rough starting height only: the real one comes from create_controls(), so a
  * taller font or an extra line can never clip the status bar again. */
+/* Accounts window: its own frame width. Chosen so the widest row
+ * (密码 176 + gap 10 + 激活该账号 118) ends exactly on the frame's 8px inner
+ * padding: 94 + 176 + 10 + 118 = 398 <= 404 - 8. Controls inside a frame
+ * therefore get (8 + 404 - 8) - 94 = 310px, never the main window's 380. */
+#define UI_ACCT_W      404
 #define UI_CLIENT_H    716
 
 /* 兼容极老 SDK：NOTIFYICON_VERSION_4 未定义时兜底 */
@@ -578,7 +583,7 @@ static void acct_save_selected(void) {
     acct_get_text(ID_ACCT_PASS, pass, sizeof(pass));
     trim_inplace(name);
     if (!name[0]) {
-        MessageBoxW(g_acct_hwnd, L"请填写账号名。", L"账号管理", MB_OK | MB_ICONWARNING);
+        MessageBoxW(g_acct_hwnd, L"请填写账号。", L"账号管理", MB_OK | MB_ICONWARNING);
         return;
     }
     if (strcmp(name, g_cfg.username) == 0) {
@@ -705,14 +710,20 @@ static void open_accounts_window(void) {
     }
     g_acct_hwnd = CreateWindowExW(0, L"CFFileServerAccounts", L"账号管理 - 文件服务助手",
                                   WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-                                  CW_USEDEFAULT, CW_USEDEFAULT, 436, 415,
+                                  CW_USEDEFAULT, CW_USEDEFAULT,
+                                  UI_ACCT_W + 8 + UI_MARGIN + 16, 430,
                                   g_hwnd, NULL, GetModuleHandleW(NULL), NULL);
     if (!g_acct_hwnd) return;
 
-    /* Mirrors the main window's compact grid: 16px margin, 78px label column,
-     * 22px controls on a 26px pitch. */
-    const int ax = UI_MARGIN, alx = UI_FIELD_X, aw = UI_FIELD_W;
-    const int acw = aw + 16;                    /* frame width, like the main window */
+    /* Mirrors the main window's compact grid (16px margin, 78px label column,
+     * 22px controls on a 26px pitch) but with its own width: reusing
+     * UI_FIELD_W here made the account-name box 474px wide inside a 420px
+     * client area, i.e. 54px past the right edge. The frame width is derived
+     * first, then the controls fill it minus the 8px inner padding used
+     * everywhere else in this dialog. */
+    const int ax = UI_MARGIN, alx = UI_FIELD_X;
+    const int acw = UI_ACCT_W;                  /* frame width */
+    const int aw = (8 + acw - 8) - alx;         /* fill the frame, 8px inner pad */
     int ay = 8;
 
     /* Account list gets a caption so the area does not read as dead space. */
@@ -731,7 +742,7 @@ static void open_accounts_window(void) {
     const int row2 = row1 + UI_ROW;
     const int row3 = row2 + UI_ROW;
     const int row4 = row3 + UI_ROW;
-    acct_label(L"账号名:", ax, row1 + 3, UI_LABEL_W);
+    acct_label(L"账号:", ax, row1 + 3, UI_LABEL_W);
     acct_control(L"EDIT", L"", WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP, alx, row1, aw, UI_H, ID_ACCT_NAME);
     acct_label(L"密码:", ax, row2 + 3, UI_LABEL_W);
     acct_control(L"EDIT", L"", WS_BORDER | ES_PASSWORD | ES_AUTOHSCROLL | WS_TABSTOP, alx, row2, 176, UI_H, ID_ACCT_PASS);
@@ -759,7 +770,6 @@ static void open_accounts_window(void) {
                  WS_BORDER | SS_LEFT | SS_NOPREFIX, ax - 8, ay, acw, hint_h, 0);
     ay += hint_h + 8;
 
-    (void)aw;
     const int acct_client_w = (ax - 8) + acw + UI_MARGIN;
     const int acct_client_h = ay;
 
