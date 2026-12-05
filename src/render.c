@@ -147,7 +147,8 @@ static const char *BATCH_JS =
     "  var sel=[];\n"
     "  document.querySelectorAll('.selBox').forEach(function(c){if(c.checked)sel.push(c);});\n"
     "  if(!sel.length)return;\n"
-    "  if(!confirm('确定要永久删除选中的 '+sel.length+' 项吗？'))return;\n"
+    /* Same wording rule as the per-row dialog. */
+    "  if(!confirm('确定要删除选中的 '+sel.length+' 项吗？'+(ENABLE_TRASH?'（会先放进回收站，可还原）':'（此操作不可恢复）')))return;\n"
     "  var headers={};\n"
     "  if(REQUIRE_DEL_PASS){var p=prompt('请输入删除密码:');if(p===null)return;headers={'X-CFFS-Delete-Password':p};}\n"
     "  var ok=0,fails=[];\n"
@@ -646,6 +647,8 @@ int render_directory_html(server_config_t *cfg, const http_request_t *req, const
     sb_append_json_escaped(out, dir_res->clean_vpath);
     sb_append_str(out, "\";\nconst REQUIRE_DEL_PASS = ");
     sb_append_str(out, (cfg->delete_password[0] != '\0') ? "true" : "false");
+    sb_append_str(out, ";\nconst ENABLE_TRASH = ");
+    sb_append_str(out, cfg->enable_trash ? "true" : "false");
     sb_append_str(out, ";\nconst REQUIRE_POWER_PASS = ");
     sb_append_str(out, (cfg->power_password[0] != '\0') ? "true" : "false");
     sb_append_str(out,
@@ -673,8 +676,12 @@ int render_directory_html(server_config_t *cfg, const http_request_t *req, const
         "}\n"
         "async function deleteItem(btn){\n"
         "  const target = btn.getAttribute('data-target');\n"
-        "  const label = btn.getAttribute('data-label');\n"
-        "  if(!confirm('确定要永久删除「'+label+'」吗？')) return;\n"
+        /* Fall back to the last path segment so the dialog never shows 「」. */
+        "  const label = btn.getAttribute('data-label') || (target||'').split('/').pop() || target || '该项';\n"
+        /* Name the real consequence: with the recycle bin enabled the file is
+         * recoverable, so saying 永久删除 would be a lie. */
+        "  const hint = ENABLE_TRASH ? '（会先放进回收站，可还原）' : '（此操作不可恢复）';\n"
+        "  if(!confirm('确定要删除「'+label+'」吗？'+hint)) return;\n"
         "  let headers = {};\n"
         "  if(REQUIRE_DEL_PASS){\n"
         "    const delpass = prompt('请输入删除密码:');\n"
@@ -949,6 +956,8 @@ int render_search_html(server_config_t *cfg, const http_request_t *req, const ch
 
     sb_append_str(out, "<script>\nconst REQUIRE_DEL_PASS = ");
     sb_append_str(out, (cfg->delete_password[0] != '\0') ? "true" : "false");
+    sb_append_str(out, ";\nconst ENABLE_TRASH = ");
+    sb_append_str(out, cfg->enable_trash ? "true" : "false");
     sb_append_str(out, ";\nconst REQUIRE_POWER_PASS = ");
     sb_append_str(out, (cfg->power_password[0] != '\0') ? "true" : "false");
     sb_append_str(out,
@@ -961,8 +970,12 @@ int render_search_html(server_config_t *cfg, const http_request_t *req, const ch
         "}\n"
         "async function deleteItem(btn){\n"
         "  const target = btn.getAttribute('data-target');\n"
-        "  const label = btn.getAttribute('data-label');\n"
-        "  if(!confirm('确定要永久删除「'+label+'」吗？')) return;\n"
+        /* Fall back to the last path segment so the dialog never shows 「」. */
+        "  const label = btn.getAttribute('data-label') || (target||'').split('/').pop() || target || '该项';\n"
+        /* Name the real consequence: with the recycle bin enabled the file is
+         * recoverable, so saying 永久删除 would be a lie. */
+        "  const hint = ENABLE_TRASH ? '（会先放进回收站，可还原）' : '（此操作不可恢复）';\n"
+        "  if(!confirm('确定要删除「'+label+'」吗？'+hint)) return;\n"
         "  let headers = {};\n"
         "  if(REQUIRE_DEL_PASS){\n"
         "    const delpass = prompt('请输入删除密码:');\n"
