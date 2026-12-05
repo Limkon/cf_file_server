@@ -312,9 +312,17 @@ static const char *UPLOAD_JS =
         "    attempt();\n"
         "  });\n"
         "}\n"
+        /* One id per file upload. If the first chunk's response is lost the
+         * retry carries the same sid, so the server reopens the file it has
+         * already created instead of naming a second copy "name (1).ext" --
+         * which used to leave a single dropped file behind as several. */
+        "function newUploadId(){\n"
+        "  return Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,10);\n"
+        "}\n"
         "async function uploadOne(f,relName,idx,total,baseOff,baseTotal){\n"
         "  const CHUNK=20*1024*1024;\n"
         "  var offset=0,totalSize=f.size,t0=Date.now(),saved=relName;\n"
+        "  var sid=newUploadId();\n"
         "  function report(sentInChunk,chunkStart){\n"
         "    var done=baseOff+chunkStart+sentInChunk;\n"
         "    var pct=baseTotal>0?Math.min(99,Math.round(done/baseTotal*100)):0;\n"
@@ -327,7 +335,7 @@ static const char *UPLOAD_JS =
         "    var end=Math.min(offset+CHUNK,totalSize);\n"
         "    var chunkStart=offset;\n"
         "    var u='/api/upload?path='+encodeURIComponent(CUR_PATH)+'&name='+encodeURIComponent(saved)+\n"
-        "          '&offset='+offset+'&overwrite=0&total='+totalSize;\n"
+        "          '&offset='+offset+'&overwrite=0&total='+totalSize+'&sid='+encodeURIComponent(sid);\n"
         "    report(0,chunkStart);\n"
         "    var j=await upChunk(u,f.slice(offset,end),3,function(sent){\n"
         "      report(sent,chunkStart);\n"
