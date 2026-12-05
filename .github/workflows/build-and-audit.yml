@@ -51,6 +51,9 @@ jobs:
           # while uploading nothing at all.
           npm install jsdom --silent
           python3 scripts/check_upload_progress.py
+          # An upload whose bytes are all sent but whose response never comes
+          # used to sit at 99% forever with no retry and no explanation.
+          python3 scripts/check_upload_stall.py
 
       - name: Compile with strict warnings (OpenSSL / HTTPS enabled)
         run: |

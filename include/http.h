@@ -44,6 +44,10 @@ typedef struct {
     int chunk_left;     /* unread bytes in the current chunk */
     int chunk_need_crlf;/* the framing CRLF after a chunk is still pending */
     bool chunk_done;    /* terminating 0-length chunk seen */
+    /* "Expect: 100-continue": the client sends headers only and waits. Some
+     * proxies delay that interim response by a long time, which looks like a
+     * stuck upload at 99%; answering it ourselves removes that wait. */
+    bool expect_continue;
 
     /* Buffered body tail read together with headers */
     unsigned char leftover[CFFS_MAX_HEADERS_BYTES];

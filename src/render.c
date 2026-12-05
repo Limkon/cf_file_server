@@ -282,13 +282,18 @@ static const char *UPLOAD_JS =
          * only portable way to see a chunk's bytes leave. With fetch() the bar
          * jumped once per 20MB chunk, so a slow single-chunk upload looked
          * frozen at one number. */
-        "function upChunk(url,blob,tries,onBytes){\n"
+        /* retry labels let the bar say what is happening instead of freezing
+         * on a percentage while a silent retry loop runs. */
+        "function upChunk(url,blob,tries,onBytes,onRetry){\n"
         "  return new Promise(function(resolve){\n"
         "    var a=0;\n"
         "    function attempt(){\n"
         "      var xhr=new XMLHttpRequest();\n"
         "      xhr.open('POST',url,true);\n"
         "      xhr.responseType='text';\n"
+        /* Without an explicit timeout a stalled tunnel keeps the request alive
+         * indefinitely: the bar sits at 99% and the retry never fires. */
+        "      xhr.timeout=90000;\n"
         "      if(xhr.upload&&onBytes){\n"
         "        xhr.upload.onprogress=function(ev){\n"
         "          if(ev.lengthComputable)onBytes(ev.loaded);\n"
@@ -299,14 +304,18 @@ static const char *UPLOAD_JS =
         "        try{j=JSON.parse(xhr.responseText);}catch(e){}\n"
         "        if(j&&j.ok){resolve(j);return;}\n"
         "        if(xhr.status>=400&&xhr.status<500){resolve(null);return;}\n"
-        "        retry();\n"
+        /* A 2xx that did not parse must be retried, but a plain retry loop is
+         * what made the bar look stuck; keep the caller informed. */
+        "        retry(j&&j.error?j.error:'响应不完整');\n"
         "      };\n"
-        "      xhr.onerror=xhr.ontimeout=function(){retry();};\n"
+        "      xhr.onerror=function(){retry('网络中断');};\n"
+        "      xhr.ontimeout=function(){retry('响应超时');};\n"
         "      xhr.send(blob);\n"
         "    }\n"
-        "    function retry(){\n"
+        "    function retry(reason){\n"
         "      a++;\n"
         "      if(a>=tries){resolve(null);return;}\n"
+        "      if(onRetry)onRetry(reason,a,tries);\n"
         "      setTimeout(attempt,600*a);\n"
         "    }\n"
         "    attempt();\n"
@@ -328,18 +337,36 @@ static const char *UPLOAD_JS =
         "async function uploadOne(f,relName,idx,total,baseOff,baseTotal){\n"
         "  var totalSize=f.size,t0=Date.now(),saved=relName;\n"
         "  var sid=newUploadId();\n"
-        "  function report(sent,label){\n"
+        "  var waitTimer=null,waitFrom=0,doneSpd='';\n"
+        "  function report(sent,label,note){\n"
         "    var done=baseOff+sent;\n"
-        "    var pct=baseTotal>0?Math.min(99,Math.round(done/baseTotal*100)):0;\n"
+        /* Never show 100% before the server confirmed the file: 99% used to be
+         * the last value the user ever saw while a retry loop ran silently. */
+        "    var pct=baseTotal>0?Math.min(done>=totalSize?99:98,Math.round(done/baseTotal*100)):0;\n"
         "    var sec=Math.max((Date.now()-t0)/1000,0.1);\n"
-        "    var spd=(sent/1048576/sec).toFixed(2);\n"
-        "    upShow('['+(idx+1)+'/'+total+'] '+label+' '+pct+'% · '+spd+' MB/s',pct);\n"
+        /* While waiting for the server the clock keeps running, so dividing by
+         * it made the speed fall towards zero on a finished upload. Freeze the
+         * figure once every byte is out. */
+        "    if(sent>=totalSize&&!doneSpd)doneSpd=(totalSize/1048576/sec).toFixed(2);\n"
+        "    var spd=doneSpd||(sent/1048576/sec).toFixed(2);\n"
+        "    upShow('['+(idx+1)+'/'+total+'] '+label+' '+pct+'% · '+spd+' MB/s'+(note?' · '+note:''),pct);\n"
         "  }\n"
         "  if(UP_CANCEL)throw new Error('已取消');\n"
         "  var u='/api/upload?path='+encodeURIComponent(CUR_PATH)+'&name='+encodeURIComponent(saved)+\n"
         "        '&offset=0&overwrite=0&total='+totalSize+'&sid='+encodeURIComponent(sid);\n"
         "  report(0,relName);\n"
-        "  var j=await upChunk(u,f,3,function(sent){report(sent,relName);});\n"
+        /* Bytes are already fully sent once upload.progress reaches the size;
+         * from then on the bar reports that we are waiting for the server to
+         * commit the file, which is where a slow tunnel actually spends time.
+         * A ticking counter proves the page is alive instead of appearing
+         * frozen at 99% with no explanation. */
+        "  function waiting(sent){report(sent,relName,'正在等待服务器保存 '+Math.round((Date.now()-waitFrom)/1000)+'s...');}\n"
+        "  var j=await upChunk(u,f,3,\n"
+        "    function(sent){if(sent>=totalSize){if(!waitTimer){waitFrom=Date.now();\n"
+        "        waitTimer=setInterval(function(){waiting(totalSize);},1000);}\n"
+        "      } waiting(sent);},\n"
+        "    function(reason,a,tries){report(totalSize,relName,reason+'，第 '+a+'/'+tries+' 次重试');});\n"
+        "  if(waitTimer){clearInterval(waitTimer);waitTimer=null;}\n"
         "  if(!j)throw new Error('上传失败: '+relName);\n"
         "  if(j.name&&j.name!==saved)saved=j.name;\n"
         "  report(totalSize,saved);\n"
@@ -382,7 +409,10 @@ static const char *UPLOAD_JS =
         "  }\n"
         "  else{upShow('上传完成，正在刷新...',100);}\n"
         "  setTimeout(function(){location.reload();},failed.length?1800:400);\n"
-        "}\n"
+        "}\n";
+
+/* Upload UI wiring (kept apart: one literal must stay under 4095 bytes). */
+static const char *UPLOAD_JS_UI =
         "function pickFolder(){\n"
         "  var inp=upEl('folderPicker');if(inp)inp.click();\n"
         "}\n"
@@ -1233,6 +1263,7 @@ int render_directory_html(server_config_t *cfg, const http_request_t *req, const
         "  document.getElementById('pvModal').classList.remove('open');\n"
         "}\n");
     sb_append_str(out, UPLOAD_JS);
+    sb_append_str(out, UPLOAD_JS_UI);
     sb_append_str(out, DROPZONE_JS);
     sb_append_str(out, BATCH_JS);
     sb_append_str(out, FILEOP_JS);
