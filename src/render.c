@@ -233,7 +233,17 @@ static const char *GRID_CSS =
     ".tile .t-name{font-size:13px;font-weight:600;color:#0f172a;word-break:break-all;display:-webkit-box;"
     "-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.35}"
     ".tile .t-meta{font-size:11px;color:#94a3b8;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}"
-    ".tile .t-chk{position:absolute;top:7px;left:7px;width:15px;height:15px;margin:0;cursor:pointer;accent-color:#2563eb}"
+    /* Checkboxes stay hidden until the user turns on multi-select, so the
+     * grid reads as a gallery rather than a form. */
+    ".t-chk{display:none}"
+    "body.multisel .t-chk{display:block;position:absolute;top:7px;left:7px;width:16px;height:16px;"
+    "margin:0;cursor:pointer;accent-color:#2563eb}"
+    "body.multisel .tile{padding-top:26px}"
+    /* Every selector is hidden together, including the header's select-all,
+     * so a hidden row box never sits under a visible "select all". */
+    "td .selBox,#selAll{display:none}"
+    "body.multisel td .selBox,body.multisel #selAll{display:inline-block}"
+    ".views button.on{background:#2563eb;color:#fff}"
     ".ctx{position:fixed;z-index:60;min-width:168px;background:#fff;border:1px solid #e2e8f0;border-radius:10px;"
     "box-shadow:0 12px 32px rgba(15,23,42,.18);padding:6px;display:none}"
     ".ctx.open{display:block}"
@@ -261,6 +271,18 @@ static const char *GRID_JS =
     "  if(bl)bl.classList.toggle('on',v==='list');\n"
     "}\n"
     "function setView(v){try{localStorage.setItem('cffsView',v);}catch(e){}applyView(v);closeCtx();}\n"
+    "function multiSelOn(){return document.body.classList.contains('multisel');}\n"
+    "function applyMultiSel(on){\n"
+    "  document.body.classList.toggle('multisel',on);\n"
+    "  var b=document.getElementById('msBtn');\n"
+    "  if(b){b.classList.toggle('btn-primary',on);b.setAttribute('aria-pressed',on?'true':'false');\n"
+    "    b.innerHTML=on?'&#9745; 多选中':'&#9744; 多选';}\n"
+    "  if(!on){document.querySelectorAll('.selBox').forEach(function(c){c.checked=false;});\n"
+    "    document.querySelectorAll('.tile.sel').forEach(function(t){t.classList.remove('sel');});\n"
+    "    if(typeof updateSelBar==='function')updateSelBar();}\n"
+    "  try{localStorage.setItem('cffsMultiSel',on?'1':'0');}catch(e){}\n"
+    "}\n"
+    "function toggleMultiSel(){applyMultiSel(!multiSelOn());}\n"
     "var ctxTile=null;\n"
     "function closeCtx(){var m=document.getElementById('ctxMenu');if(m)m.classList.remove('open');ctxTile=null;}\n"
     "function openCtx(tile,x,y){\n"
@@ -294,7 +316,10 @@ static const char *GRID_JS =
     "            'data-url':t.getAttribute('data-url')}[k];}};\n"
     "  if(act==='open'){location.href=isDir?path:t.getAttribute('data-url');return;}\n"
     "  if(act==='download'){location.href=t.getAttribute('data-url');return;}\n"
-    "  if(act==='select'){var c=t.querySelector('.selBox');if(c){c.checked=!c.checked;updateSelBar();}\n"
+    /* Selecting from the menu implies multi-select, otherwise the tick would
+     * be invisible. */
+    "  if(act==='select'){if(typeof multiSelOn==='function'&&!multiSelOn())applyMultiSel(true);\n"
+    "    var c=t.querySelector('.selBox');if(c){c.checked=!c.checked;updateSelBar();}\n"
     "    t.classList.toggle('sel',c&&c.checked);return;}\n"
     "  if(act==='share'&&typeof shareItem==='function'){shareItem(base);return;}\n"
     "  if(act==='rename'&&typeof renameItem==='function'){renameItem(base);return;}\n"
@@ -308,6 +333,8 @@ static const char *GRID_JS =
 static const char *GRID_JS_INIT =
     "function initGrid(){\n"
     "  applyView(currentView());\n"
+    "  var ms=false;try{ms=localStorage.getItem('cffsMultiSel')==='1';}catch(e){}\n"
+    "  applyMultiSel(ms);\n"
     "  document.querySelectorAll('.tile').forEach(function(t){\n"
     "    t.addEventListener('contextmenu',function(e){\n"
     "      e.preventDefault();e.stopPropagation();openCtx(t,e.clientX,e.clientY);\n"
@@ -664,6 +691,10 @@ int render_directory_html(server_config_t *cfg, const http_request_t *req, const
     if (req->acct_perms & (ACCT_P_DOWNLOAD | ACCT_P_MKDIR)) {
         sb_append_str(out, "<a class=\"btn\" href=\"/shares\">&#128279; 分享链接</a>");
     }
+    /* Multi-select toggle: checkboxes are hidden until this is on. */
+    sb_append_str(out,
+        "<button class=\"btn\" id=\"msBtn\" aria-pressed=\"false\" "
+        "onclick=\"toggleMultiSel()\">&#9744; 多选</button>");
     /* View switch: grid is the default, the detailed table stays available. */
     sb_append_str(out,
         "<div class=\"views\" role=\"group\" aria-label=\"视图切换\">"

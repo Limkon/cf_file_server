@@ -726,11 +726,15 @@ static void open_accounts_window(void) {
     const int aw = (8 + acw - 8) - alx;         /* fill the frame, 8px inner pad */
     int ay = 8;
 
-    /* Account list gets a caption so the area does not read as dead space. */
+    /* Account list gets a caption so the area does not read as dead space.
+     * The list spans the whole frame: it has no label column, so reusing the
+     * field width (which stops short to leave room for labels) left 78px of
+     * empty space on the right. */
     const int list_h = UI_CAP + 108 + UI_PAD;
+    const int list_w = (8 + acw - 8) - (ax - 8 + 8);   /* full frame width */
     acct_control(L"BUTTON", L"账号列表（选中后可在下方编辑）", BS_GROUPBOX, ax - 8, ay, acw, list_h, 0);
     acct_control(L"LISTBOX", L"", WS_BORDER | LBS_NOTIFY | WS_VSCROLL | WS_TABSTOP,
-                 ax, ay + UI_CAP, aw, 108, ID_ACCT_LIST);
+                 ax, ay + UI_CAP, list_w, 108, ID_ACCT_LIST);
     ay += list_h + UI_SEC_GAP;
 
     /* Account-info frame: caption + 4 rows on the shared pitch. Permissions
