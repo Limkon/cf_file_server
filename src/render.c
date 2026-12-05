@@ -224,6 +224,14 @@ static const char *GRID_CSS =
     ".views button{border:0;background:transparent;padding:7px 12px;font-size:13px;font-weight:600;"
     "color:#64748b;cursor:pointer;display:inline-flex;align-items:center;gap:5px}"
     ".views button.on{background:#2563eb;color:#fff}"
+    /* Drop zone feedback: without it the user cannot tell whether the page
+     * accepts the file being dragged. */
+    ".dropzone{position:fixed;inset:0;z-index:70;display:none;align-items:center;justify-content:center;"
+    "background:rgba(37,99,235,.12);border:3px dashed #2563eb;pointer-events:none}"
+    ".dropzone.on{display:flex}"
+    ".dropzone .dz-box{background:#fff;padding:22px 34px;border-radius:14px;font-size:15px;font-weight:700;"
+    "color:#1d4ed8;box-shadow:0 12px 40px rgba(15,23,42,.2);text-align:center;line-height:1.7}"
+    ".dropzone .dz-sub{display:block;font-size:12px;font-weight:500;color:#64748b;margin-top:4px}"
     ".tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(132px,1fr));gap:10px;margin-top:12px}"
     ".tile{position:relative;background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:14px 8px 10px;"
     "text-align:center;cursor:pointer;transition:.15s;user-select:none;-webkit-touch-callout:none}"
@@ -255,6 +263,40 @@ static const char *GRID_CSS =
     ".ctx button.danger{color:#dc2626}.ctx button.danger:hover{background:#fee2e2}"
     "@media(max-width:768px){.tiles{grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:8px}"
     ".tile{padding:12px 6px 8px}.tile .t-ico{font-size:28px}.ctx button{padding:12px 10px}}";
+
+/* Drag-and-drop upload: hover feedback plus a permission check, kept as its
+ * own constant so no single literal exceeds the 4095-char ISO C minimum. */
+static const char *DROPZONE_JS =
+    "function attachDropZone(){\n"
+    "  var zone=document.getElementById('dropZone');\n"
+    /* CAN_UPLOAD tells the page whether dropping can do anything at all;
+     * dragging into a read-only account used to fire a burst of 403s. */
+    "  var dcount=0;\n"
+    "  function hasFiles(e){return !!(e.dataTransfer&&e.dataTransfer.types&&\n"
+    "    Array.prototype.indexOf.call(e.dataTransfer.types,'Files')>=0);}\n"
+    "  function show(){var dz=document.getElementById('dzPath');\n"
+    "    if(dz)dz.textContent='目标：'+(CUR_PATH||'/');if(zone)zone.classList.add('on');}\n"
+    "  function hide(){dcount=0;if(zone)zone.classList.remove('on');}\n"
+    "  document.addEventListener('dragenter',function(e){\n"
+    "    if(!CAN_UPLOAD||!hasFiles(e))return;\n"
+    "    e.preventDefault();dcount++;show();\n"
+    "  });\n"
+    "  document.addEventListener('dragover',function(e){\n"
+    "    if(!CAN_UPLOAD)return;e.preventDefault();\n"
+    "    if(e.dataTransfer)e.dataTransfer.dropEffect='copy';\n"
+    "  });\n"
+    "  document.addEventListener('dragleave',function(e){\n"
+    "    if(!CAN_UPLOAD)return;e.preventDefault();\n"
+    "    dcount--;if(dcount<=0)hide();\n"
+    "  });\n"
+    "  document.addEventListener('drop',function(e){\n"
+    "    e.preventDefault();hide();\n"
+    "    if(!CAN_UPLOAD){alert('当前账号没有上传权限');return;}\n"
+    "    if(e.dataTransfer&&e.dataTransfer.files&&e.dataTransfer.files.length){\n"
+    "      uploadSelected(e.dataTransfer.files);\n"
+    "    }\n"
+    "  });\n"
+    "}\n";
 
 /* Grid/tile view: default layout, view switch remembered across reloads,
  * and a right-click (long-press on touch) context menu instead of inline
@@ -710,6 +752,11 @@ int render_directory_html(server_config_t *cfg, const http_request_t *req, const
         "<div id=\"progText\" style=\"font-size:13px;font-weight:600;color:#1d4ed8\">准备上传...</div>"
         "<button class=\"btn\" style=\"padding:4px 10px;font-size:12px\" onclick=\"cancelUpload()\">取消</button></div>"
         "<div class=\"bar-bg\"><div class=\"bar-fg\" id=\"progBar\"></div></div></div>");
+    /* Shown while a drag hovers the page (only when uploads are permitted). */
+    sb_append_str(out,
+        "<div class=\"dropzone\" id=\"dropZone\"><div class=\"dz-box\">"
+        "&#11014; 松开即可上传到当前目录<span class=\"dz-sub\" id=\"dzPath\"></span>"
+        "</div></div>");
 
     /* Table */
     sb_append_str(out,
@@ -736,7 +783,12 @@ int render_directory_html(server_config_t *cfg, const http_request_t *req, const
     }
 
     if (count == 0) {
-        sb_append_str(out, "<tr><td colspan=\"4\" style=\"text-align:center;color:#94a3b8;padding:28px\">此文件夹为空（可直接拖拽文件到网页上传）</td></tr>");
+        /* Only promise drag-and-drop when the account can actually upload. */
+        sb_append_str(out, "<tr><td colspan=\"4\" style=\"text-align:center;color:#94a3b8;padding:28px\">此文件夹为空");
+        if (req->acct_perms & ACCT_P_UPLOAD) {
+            sb_append_str(out, "（把文件或文件夹拖到这里即可上传）");
+        }
+        sb_append_str(out, "</td></tr>");
     }
 
     for (size_t i = 0; i < count; i++) {
@@ -899,6 +951,8 @@ int render_directory_html(server_config_t *cfg, const http_request_t *req, const
     sb_append_str(out, (cfg->delete_password[0] != '\0') ? "true" : "false");
     sb_append_str(out, ";\nconst ENABLE_TRASH = ");
     sb_append_str(out, cfg->enable_trash ? "true" : "false");
+    sb_append_str(out, ";\nconst CAN_UPLOAD = ");
+    sb_append_str(out, (req->acct_perms & ACCT_P_UPLOAD) ? "true" : "false");
     sb_append_str(out, ";\nconst REQUIRE_POWER_PASS = ");
     sb_append_str(out, (cfg->power_password[0] != '\0') ? "true" : "false");
     sb_append_str(out,
@@ -1042,18 +1096,13 @@ int render_directory_html(server_config_t *cfg, const http_request_t *req, const
         "  var inp=upEl('folderPicker');if(inp)inp.click();\n"
         "}\n"
         "function attachUploadEvents(){\n"
-        "  document.addEventListener('dragover',function(e){e.preventDefault();});\n"
-        "  document.addEventListener('drop',function(e){\n"
-        "    e.preventDefault();\n"
-        "    if(e.dataTransfer&&e.dataTransfer.files&&e.dataTransfer.files.length){\n"
-        "      uploadSelected(e.dataTransfer.files);\n"
-        "    }\n"
-        "  });\n"
+        "  attachDropZone();\n"
         "  var fp=upEl('folderPicker');\n"
         "  if(fp)fp.addEventListener('change',function(){uploadSelected(fp.files);});\n"
         "}\n"
         "document.addEventListener('DOMContentLoaded',attachUploadEvents);\n"
         "if(document.readyState!=='loading')attachUploadEvents();\n");
+    sb_append_str(out, DROPZONE_JS);
     sb_append_str(out, BATCH_JS);
     sb_append_str(out, FILEOP_JS);
     sb_append_str(out, SHARE_JS);
