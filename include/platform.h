@@ -85,6 +85,10 @@ int fs_canonicalize_utf8(const char *utf8_path, char *out_buf, size_t out_sz);
 FILE *fs_fopen_utf8(const char *utf8_path, const char *mode);
 int fs_fseek64(FILE *fp, uint64_t offset, int origin);
 int64_t fs_ftell64(FILE *fp);
+/* Cut the file off at its current position. Chunked uploads call this after a
+ * finished file so a stale, longer file with the same name cannot leave its
+ * tail behind ("newfile" shorter than "oldfile" used to keep the old bytes). */
+int fs_truncate_here(FILE *fp);
 int fs_mkdir_utf8(const char *utf8_path);
 int fs_remove_utf8(const char *utf8_path);
 /* Rename/move within the same volume (fails if destination exists on Windows). */
