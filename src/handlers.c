@@ -702,7 +702,10 @@ static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_
             (unsigned long long)req->content_length, req->client_ip);
     fflush(stderr);
 
-    size_t buf_sz = 65536;
+    /* 256KB: fewer read/write syscalls per upload. On Windows each small write
+     * costs far more than on Linux, and a 5MB+ file over a tunnel used to be
+     * dominated by that overhead. */
+    size_t buf_sz = 256 * 1024;
     unsigned char *buf = (unsigned char *)malloc(buf_sz);
     if (!buf) {
         fclose(fp);
