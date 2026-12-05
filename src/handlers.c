@@ -523,6 +523,19 @@ static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_
     if (query_get_param(req->query, "offset", off_str, sizeof(off_str)) == 0) {
         offset = (uint64_t)strtoull(off_str, NULL, 10);
     }
+    /* "total" is the size of the WHOLE file. A file is sent as several requests
+     * (a Cloudflare tunnel cuts any single request at 100s), so the server must
+     * not rename ".part" into place until the piece that completes the file has
+     * arrived. Without this the first piece was renamed immediately and every
+     * later piece opened a "name.part" that no longer existed. 0 means unknown
+     * (single-request uploads), which keeps the old behaviour. */
+    uint64_t total_size = 0;
+    {
+        char tot_str[32] = {0};
+        if (query_get_param(req->query, "total", tot_str, sizeof(tot_str)) == 0) {
+            total_size = (uint64_t)strtoull(tot_str, NULL, 10);
+        }
+    }
 
     resolved_path_t dir_res;
     if (path_guard_resolve(cfg, vpath, &dir_res) != 0 || dir_res.is_virtual_root) {
@@ -745,6 +758,7 @@ static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_
     }
 
     free(buf);
+    uint64_t declared_len = req->content_length;
     req->content_length = written;
 
     {
@@ -776,7 +790,40 @@ static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_
         send_json_err(client, 500, "上传中断或磁盘已满，未完成的临时文件已删除");
         return;
     }
-    /* The last chunk defines the real length: a shorter file that reused a
+    /* Is this the piece that completes the file?
+     *
+     * total_size == 0 means the client sent the whole file in one request (or
+     * an older client that does not send "total"), so yes. Otherwise the file
+     * is done when everything up to total_size is on disk. Between pieces the
+     * ".part" file must be left alone: truncating it to the piece length and
+     * renaming it into place after piece one is exactly what made piece two
+     * fail, because it then opened a ".part" that no longer existed. */
+    bool is_final = (total_size == 0) || (offset + written >= total_size);
+
+    /* A piece that claims to be part of a larger file but delivered fewer bytes
+     * than it declared is a truncated transfer: the tunnel cut it. Reporting
+     * "partial, all good" would let the client advance its offset past the hole
+     * and produce a silently corrupt file -- the one outcome that must never
+     * happen. Answer with a failure so the piece is resent. */
+    if (!write_ok || (total_size != 0 && declared_len != 0 &&
+                      written != declared_len)) {
+        fclose(fp);
+        send_json_err(client, 500, "本片未完整到达，请重发该片");
+        return;
+    }
+
+    if (!is_final) {
+        fclose(fp);
+        strbuf_t sb;
+        sb_init(&sb, 96);
+        sb_appendf(&sb, "{\"ok\":true,\"partial\":true,\"received\":%llu}",
+                   (unsigned long long)(offset + written));
+        http_send_json(client, 200, sb.data);
+        sb_free(&sb);
+        return;
+    }
+
+    /* The last piece defines the real length: a shorter file that reused a
      * longer name used to keep the stale tail of the old content. Truncate
      * while the handle is still open, then close. */
     bool fit_ok = (fs_truncate_here(fp) == 0);

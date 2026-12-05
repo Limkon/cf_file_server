@@ -270,6 +270,51 @@ static const char *GRID_CSS =
  * constant because one C string literal must stay under 4095 bytes. */
 /* Upload request plumbing, kept in its own literal (4095-byte limit). */
 static const char *UPLOAD_JS_X =
+        /* Send a file in pieces, one request each.
+         *
+         * A Cloudflare tunnel (free/Pro) cuts any single proxied request after
+         * 100 seconds AND refuses a body over 100MB. One monolithic POST cannot
+         * carry a file that needs more than 100s upstream: at ~0.5MB/s a 40MB
+         * upload needs ~80s on a good day and dies on a bad one. That is the
+         * reported symptom exactly -- fine on the LAN, always failing through
+         * the tunnel, with the body cut mid-transfer (no reply, retry from 0%).
+         *
+         * Each piece is its own request with its own 100s budget, and a failure
+         * only resends that piece. The server appends by "offset" and renames
+         * ".part" into place after the final piece. */
+        "async function sendPieces(f,totalSize,onBytes,onRetry,onVerify,urlFor){\n"
+        "  var PIECE=10*1024*1024,off=0,res=null;\n"
+        "  while(off<totalSize){\n"
+        "    if(typeof UP_CANCEL!=='undefined'&&UP_CANCEL)break;\n"
+        "    var end=Math.min(off+PIECE,totalSize);\n"
+        "    var isFirst=(off===0),isLast=(end>=totalSize),base=off;\n"
+        "    var r=await upChunk(urlFor(off,isFirst?0:1),f.slice(off,end),3,\n"
+        "      function(sent){onBytes(base+sent);},onRetry,\n"
+        "      isLast?onVerify:function(cb){cb(false);});\n"
+        "    if(!r)return null;\n"
+        "    off=end;res=r;\n"
+        "  }\n"
+        "  return res;\n"
+        "}\n"
+        /* "waiting" belongs to uploadOne, but the literal that holds uploadOne
+         * is at its 4095-byte limit, so the helper lives here as a factory. */
+        "function makeWaiting(report,relName,totalSize,state){\n"
+        "  return function(sent){\n"
+        "    if(sent<totalSize){report(sent,relName);return;}\n"
+        "    report(sent,relName,'正在等待服务器保存 '+Math.round((Date.now()-state.waitFrom)/1000)+'s...');\n"
+        "  };\n"
+        "}\n"
+        /* Declared here, in the same literal as the watchdog that reads it.
+         * It used to live in UPLOAD_JS, which is emitted later: var hoisting
+         * left it undefined when upChunk ran, the comparison was always false,
+         * and the idle watchdog silently never fired. */
+        /* The threshold can be overridden from the URL (?stall_ms=N), which
+         * also makes it testable: a harness cannot reliably patch a global
+         * before the page's own scripts have run. */
+        "if(typeof window.STALL_MS!=='number'){\n"
+        "  var _sm=null;try{_sm=new URLSearchParams(location.search).get('stall_ms');}catch(e){}\n"
+        "  window.STALL_MS=(_sm&&+_sm>0)?+_sm:180000;\n"
+        "}\n"
         "function upChunk(url,blob,tries,onBytes,onRetry,onVerify){\n"
         "  return new Promise(function(resolve){\n"
         "    var a=0;\n"
@@ -284,7 +329,8 @@ static const char *UPLOAD_JS_X =
         "      var lastActive=Date.now(),dead=false;\n"
         "      var wd=setInterval(function(){\n"
         "        if(dead)return;\n"
-        "        if(Date.now()-lastActive>STALL_MS){\n"
+        "        var lim=window.STALL_MS;\n"
+        "        if(Date.now()-lastActive>lim){\n"
         "          dead=true;clearInterval(wd);\n"
         "          try{xhr.abort();}catch(e){}\n"
         "          retry('长时间无进展');\n"
@@ -341,7 +387,6 @@ static const char *UPLOAD_JS =
         "var UP_CANCEL=false;\n"
         /* Give up on an upload only after this long with device-visible
          * progress. It bounds a dead link without capping a slow transfer. */
-        "var STALL_MS=180000;\n"
         "function upEl(id){return document.getElementById(id);}\n"
         "function upShow(msg,pct){\n"
         "  var box=upEl('progBox');if(!box)return;\n"
@@ -373,7 +418,9 @@ static const char *UPLOAD_JS =
         "async function uploadOne(f,relName,idx,total,baseOff,baseTotal){\n"
         "  var totalSize=f.size,t0=Date.now(),saved=relName;\n"
         "  var sid=newUploadId();\n"
-        "  var waitTimer=null,waitFrom=0,doneSpd='',sentNote='',lastSent=0;\n"
+        "  var waitTimer=null,waitFrom=0,doneSpd='',sentNote='',lastSent=0,holdNote=0;\n"
+        "  var waitState={get waitFrom(){return waitFrom;}};\n"
+        "  var waiting=makeWaiting(function(a,b,c){report(a,b,c);},relName,totalSize,waitState);\n"
         "  function report(sent,label,note){\n"
         "    var done=baseOff+sent;\n"
         /* Never show 100% before the server confirmed the file: 99% used to be
@@ -388,19 +435,17 @@ static const char *UPLOAD_JS =
         "    upShow('['+(idx+1)+'/'+total+'] '+label+' '+pct+'% · '+spd+' MB/s'+(note?' · '+note:''),pct);\n"
         "  }\n"
         "  if(UP_CANCEL)throw new Error('已取消');\n"
-        "  var u='/api/upload?path='+encodeURIComponent(CUR_PATH)+'&name='+encodeURIComponent(saved)+\n"
-        "        '&offset=0&overwrite=0&total='+totalSize+'&sid='+encodeURIComponent(sid);\n"
+        "  function urlFor(off,ovw){\n"
+        "    return '/api/upload?path='+encodeURIComponent(CUR_PATH)+'&name='+encodeURIComponent(saved)+\n"
+        "        '&offset='+off+'&overwrite='+ovw+'&total='+totalSize+'&sid='+encodeURIComponent(sid);\n"
+        "  }\n"
+        "  var u=urlFor(0,0);\n"
         "  report(0,relName);\n"
         /* Bytes are already fully sent once upload.progress reaches the size;
          * from then on the bar reports that we are waiting for the server to
          * commit the file, which is where a slow tunnel actually spends time.
          * A ticking counter proves the page is alive instead of appearing
          * frozen at 99% with no explanation. */
-        "  function waiting(sent){\n"
-        /* Only meaningful once the whole body is out; a retry resets the bar
-         * and would otherwise report a nonsense counter. */
-        "    if(sent<totalSize){report(sent,relName);return;}\n"
-        "    report(sent,relName,'正在等待服务器保存 '+Math.round((Date.now()-waitFrom)/1000)+'s...');}\n"
         /* Show both halves of the time so a slow upload is attributable without
          * a debugger: "上传" is the browser->server transfer, "保存" is how long
          * the server took to confirm. Whichever dominates tells the user whether
@@ -417,20 +462,26 @@ static const char *UPLOAD_JS =
         "    x.onerror=function(){cb(false);};\n"
         "    try{x.send(null);}catch(e){cb(false);}\n"
         "  }\n"
-        "  var j=await upChunk(u,f,3,\n"
-        "    function(sent){if(sent>=totalSize&&!waitTimer){waitFrom=Date.now();\n"
-        "        sendEnd=waitFrom;\n"
-        "        waitTimer=setInterval(function(){if(!sentNote)waiting(totalSize);},1000);}\n"
+        "  var j=await sendPieces(f,totalSize,\n"
+        "    function(sent){\n"
+        /* Once every byte is out, say so and start a ticking counter: a bar
+         * frozen at 99% with no explanation is what the user reported. */
+        "      if(sent>=totalSize&&!waitTimer){waitFrom=Date.now();sendEnd=waitFrom;\n"
+        "        waitTimer=setInterval(function(){\n"
+        /* Hold a retry reason for one tick, then resume counting: a frozen
+         * number was the original complaint, but the reason must be readable. */
+        "          if(holdNote>0){holdNote--;return;}\n"
+        "          if(lastSent>=totalSize)waiting(totalSize);},1000);}\n"
         "      lastSent=sent;waiting(sent);},\n"
         "    function(reason,a,tries){\n"
-        /* A body that stopped short is the signature of the link dropping it,
-         * not of the server refusing it: name that explicitly. */
         "      if(lastSent>0&&lastSent<totalSize){\n"
         "        var pctGot=Math.round(lastSent/totalSize*100);\n"
         "        sentNote='传到 '+pctGot+'% 时连接被中断';}\n"
-        "      if(waitTimer){clearInterval(waitTimer);waitTimer=null;}\n"
+        /* Show the reason for a few seconds instead of one frame: it used to
+         * be overwritten by the next tick, so the user never saw WHY. */
+        "      holdNote=3;\n"
         "      report(lastSent,relName,reason+'，第 '+a+'/'+tries+' 次重试');},\n"
-        "    verify);\n"
+        "    verify,urlFor,newUploadId);\n"
         "  if(waitTimer){clearInterval(waitTimer);waitTimer=null;}\n"
         /* Say WHY, and say what the user can do. "上传失败" alone gave them no
          * way to tell a dead tunnel from a rejected file, and the 0%..99% loop
