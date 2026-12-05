@@ -42,6 +42,7 @@ jobs:
           # damaged fragments. curl never reproduces it because it always sends
           # a Content-Length.
           python3 scripts/check_chunked_upload.py
+          python3 scripts/check_upload_retry.py
 
       - name: Check upload progress survives a big folder
         run: |

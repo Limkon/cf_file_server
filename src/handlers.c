@@ -13,6 +13,98 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+
+/* Remembers which on-disk name an upload session ended up using.
+ *
+ * A chunked upload is retried whenever a response is lost, and the first
+ * chunk carries offset=0. Without this the retry looked like a brand new file,
+ * the "don't overwrite" rule picked "name (1).ext", and the remaining chunks
+ * followed the new name: one file arrived as several. The session key is the
+ * client's "upload id" plus the target directory, so a retry of the first
+ * chunk reopens the file it already created. */
+#define UPLOAD_SESSIONS 64
+#define UPLOAD_SESSION_TTL_S 3600
+
+typedef struct {
+    char key[160];
+    char name[CFFS_MAX_NAME];
+    int64_t last_used;
+} upload_session_t;
+
+static upload_session_t g_upload_sessions[UPLOAD_SESSIONS];
+static cffs_mutex_t g_upload_sessions_mu;
+static bool g_upload_sessions_ready = false;
+
+/* Called from the first upload request; keeps the globals off the init path. */
+static void upload_sessions_init(void) {
+    static cffs_mutex_t init_mu;
+    static bool init_mu_ready = false;
+    if (!init_mu_ready) {
+        cffs_mutex_init(&init_mu);
+        init_mu_ready = true;
+    }
+    cffs_mutex_lock(&init_mu);
+    if (!g_upload_sessions_ready) {
+        cffs_mutex_init(&g_upload_sessions_mu);
+        memset(g_upload_sessions, 0, sizeof(g_upload_sessions));
+        g_upload_sessions_ready = true;
+    }
+    cffs_mutex_unlock(&init_mu);
+}
+
+static void upload_session_key(char *out, size_t out_sz, const char *sid, const char *dir) {
+    size_t n = 0;
+    if (out_sz == 0) return;
+    for (const char *p = sid; *p && n + 2 < out_sz; p++) out[n++] = *p;
+    if (n + 1 < out_sz) out[n++] = '|';
+    for (const char *p = dir; *p && n + 1 < out_sz; p++) out[n++] = *p;
+    out[n] = '\0';
+}
+
+/* Returns the remembered file name for this session (empty when unknown). */
+static void upload_session_get(const char *key, char *name_out, size_t name_sz) {
+    name_out[0] = '\0';
+    if (!g_upload_sessions_ready || key[0] == '\0') return;
+    cffs_mutex_lock(&g_upload_sessions_mu);
+    for (int i = 0; i < UPLOAD_SESSIONS; i++) {
+        if (g_upload_sessions[i].key[0] && strcmp(g_upload_sessions[i].key, key) == 0) {
+            snprintf(name_out, name_sz, "%s", g_upload_sessions[i].name);
+            g_upload_sessions[i].last_used = (int64_t)time(NULL);
+            break;
+        }
+    }
+    cffs_mutex_unlock(&g_upload_sessions_mu);
+}
+
+static void upload_session_put(const char *key, const char *name) {
+    if (!g_upload_sessions_ready || key[0] == '\0') return;
+    cffs_mutex_lock(&g_upload_sessions_mu);
+    int slot = -1;
+    int64_t now = (int64_t)time(NULL);
+    for (int i = 0; i < UPLOAD_SESSIONS; i++) {
+        if (g_upload_sessions[i].key[0] && strcmp(g_upload_sessions[i].key, key) == 0) {
+            slot = i;
+            break;
+        }
+        if (g_upload_sessions[i].key[0] == '\0' && slot < 0) slot = i;
+    }
+    if (slot < 0) {
+        /* Full: reuse the least recently used entry. */
+        slot = 0;
+        for (int i = 1; i < UPLOAD_SESSIONS; i++) {
+            if (g_upload_sessions[i].last_used < g_upload_sessions[slot].last_used) slot = i;
+        }
+    }
+    if (g_upload_sessions[slot].key[0] &&
+        now - g_upload_sessions[slot].last_used > UPLOAD_SESSION_TTL_S) {
+        /* Stale; harmless to overwrite. */
+    }
+    snprintf(g_upload_sessions[slot].key, sizeof(g_upload_sessions[slot].key), "%s", key);
+    snprintf(g_upload_sessions[slot].name, sizeof(g_upload_sessions[slot].name), "%s", name);
+    g_upload_sessions[slot].last_used = now;
+    cffs_mutex_unlock(&g_upload_sessions_mu);
+}
 
 static void send_json_ok(sock_t client) {
     http_send_json(client, 200, "{\"ok\":true}");
@@ -362,6 +454,7 @@ static void handle_api_fileop(server_config_t *cfg, sock_t client, const http_re
 }
 
 static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_t *req) {
+    upload_sessions_init();
     if (!cfg->allow_upload) {
         send_json_err(client, 403, "当前配置已禁用上传功能");
         return;
@@ -470,8 +563,33 @@ static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_
     char ovw[16] = {0};
     bool allow_overwrite = !(query_get_param(req->query, "overwrite", ovw, sizeof(ovw)) == 0 &&
                              strcmp(ovw, "0") == 0);
+
+    /* "sid" identifies one upload on the client. A retried first chunk must
+     * reopen the file it already created instead of inventing a second name. */
+    char sid[96] = {0};
+    char sess_key[160] = {0};
+    if (query_get_param(req->query, "sid", sid, sizeof(sid)) == 0 && sid[0] != '\0') {
+        upload_session_key(sess_key, sizeof(sess_key), sid, dir_res.clean_vpath);
+    }
     bool renamed = false;
-    if (offset == 0 && !allow_overwrite) {
+    bool resumed = false;
+    if (offset == 0 && !allow_overwrite && sess_key[0] != '\0') {
+        char prev[CFFS_MAX_NAME] = {0};
+        upload_session_get(sess_key, prev, sizeof(prev));
+        if (prev[0] != '\0') {
+            char prev_real[CFFS_MAX_PATH];
+            if (path_guard_join_child(cfg, &dir_res, prev, prev_real, sizeof(prev_real)) == 0) {
+                fs_info_t probe;
+                if (fs_stat_utf8(prev_real, &probe) == 0 && probe.exists) {
+                    snprintf(fname, sizeof(fname), "%s", prev);
+                    snprintf(target_real, sizeof(target_real), "%s", prev_real);
+                    renamed = true; /* tell the client the name again */
+                    resumed = true;
+                }
+            }
+        }
+    }
+    if (offset == 0 && !allow_overwrite && !resumed) {
         fs_info_t existing;
         if (fs_stat_utf8(target_real, &existing) == 0 && existing.exists) {
             char base[CFFS_MAX_NAME];
@@ -518,6 +636,7 @@ static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_
         send_json_err(client, 500, "无法写入目标文件（请检查磁盘权限或空间）");
         return;
     }
+    if (offset == 0 && sess_key[0] != '\0') upload_session_put(sess_key, fname);
 
     size_t buf_sz = 65536;
     unsigned char *buf = (unsigned char *)malloc(buf_sz);
