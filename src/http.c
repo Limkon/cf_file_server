@@ -4,6 +4,7 @@
 
 #include <ctype.h>
 #include <inttypes.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -140,6 +141,11 @@ int http_read_request_headers(sock_t client, http_request_t *req) {
             snprintf(req->auth_header, sizeof(req->auth_header), "%s", hval);
         } else if (strncasecmp_c(hname, "Range", 6) == 0) {
             snprintf(req->range_header, sizeof(req->range_header), "%s", hval);
+        } else if (strncasecmp_c(hname, "Transfer-Encoding", 17) == 0) {
+            /* Case-insensitive substring check; strcasestr is not portable. */
+            for (char *p = hval; *p; p++) {
+                if (strncasecmp_c(p, "chunked", 7) == 0) { req->chunked = true; break; }
+            }
         } else if (strncasecmp_c(hname, "Content-Length", 15) == 0) {
             req->content_length = (uint64_t)strtoull(hval, NULL, 10);
         } else if (strncasecmp_c(hname, "X-CFFS-Power-Confirm", 20) == 0) {
@@ -160,8 +166,81 @@ int http_read_request_headers(sock_t client, http_request_t *req) {
     return 0;
 }
 
+/* Reads raw bytes for chunked decoding. Unlike http_read_body_chunk it may
+ * return more than one byte at a time from the buffered header tail, and it
+ * never returns 0 before the socket says so. */
+static int chunked_raw_read(sock_t client, http_request_t *req, void *buf, size_t max_len) {
+    if (req->leftover_pos < req->leftover_len) {
+        size_t avail = req->leftover_len - req->leftover_pos;
+        size_t take = (avail < max_len) ? avail : max_len;
+        memcpy(buf, req->leftover + req->leftover_pos, take);
+        req->leftover_pos += take;
+        return (int)take;
+    }
+    return transport_read(client, g_tls_session, (char *)buf, (int)max_len);
+}
+
+/* Reads one byte of chunk framing, skipping no data. */
+static int chunked_raw_byte(sock_t client, http_request_t *req, char *out) {
+    return chunked_raw_read(client, req, out, 1) == 1 ? 0 : -1;
+}
+
+/* Decodes a "Transfer-Encoding: chunked" body. Returns the number of payload
+ * bytes written to buf, 0 once the terminating chunk is drained, or a
+ * negative value on a malformed frame / closed connection. */
+static int http_read_chunked_body(sock_t client, http_request_t *req, void *buf, size_t max_len) {
+    if (req->chunk_done) return 0;
+    if (req->chunk_need_crlf) {
+        char lf;
+        if (chunked_raw_byte(client, req, &lf) != 0) return -1;
+        if (lf != '\r') return -1;
+        if (chunked_raw_byte(client, req, &lf) != 0) return -1;
+        if (lf != '\n') return -1;
+        req->chunk_need_crlf = 0;
+    }
+    if (req->chunk_left == 0) {
+        /* Start (or continue) a chunk: "<hex-size>[;ext]CRLF" */
+        char line[128];
+        size_t li = 0;
+        while (1) {
+            char c;
+            if (chunked_raw_byte(client, req, &c) != 0) return -1;
+            if (c == '\n') break;
+            if (c != '\r') {
+                if (li + 1 >= sizeof(line)) return -1;
+                line[li++] = c;
+            }
+        }
+        line[li] = '\0';
+        char *semi = strchr(line, ';');
+        if (semi) *semi = '\0';
+        if (li == 0) return -1;
+        unsigned long long sz = strtoull(line, NULL, 16);
+        if (sz == 0) {
+            /* Trailer headers, terminated by an empty line. */
+            while (1) {
+                char t[2];
+                if (chunked_raw_byte(client, req, &t[0]) != 0) break;
+                if (t[0] == '\n') break;
+            }
+            req->chunk_done = true;
+            return 0;
+        }
+        if (sz > (unsigned long long)INT_MAX) return -1;
+        req->chunk_left = (int)sz;
+    }
+    size_t want = (size_t)req->chunk_left;
+    if (want > max_len) want = max_len;
+    int n = chunked_raw_read(client, req, buf, want);
+    if (n <= 0) return -1;
+    req->chunk_left -= n;
+    if (req->chunk_left == 0) req->chunk_need_crlf = 1;
+    return n;
+}
+
 int http_read_body_chunk(sock_t client, http_request_t *req, void *buf, size_t max_len) {
     if (max_len == 0) return 0;
+    if (req->chunked) return http_read_chunked_body(client, req, buf, max_len);
     if (req->leftover_pos < req->leftover_len) {
         size_t avail = req->leftover_len - req->leftover_pos;
         size_t take = (avail < max_len) ? avail : max_len;

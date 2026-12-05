@@ -34,6 +34,16 @@ typedef struct {
      * plain HTTP). http.c keeps the same pointer in thread-local storage. */
     void *tls;
     uint64_t content_length;
+    /* "Transfer-Encoding: chunked" request body. A browser that sends a Blob
+     * through fetch() describes the body with chunked framing instead of a
+     * length, and before this the upload handler saw content_length == 0: the
+     * file was created empty and the connection dropped. When set,
+     * content_length is unknown and http_read_body_chunk decodes the framing.
+     */
+    bool chunked;
+    int chunk_left;     /* unread bytes in the current chunk */
+    int chunk_need_crlf;/* the framing CRLF after a chunk is still pending */
+    bool chunk_done;    /* terminating 0-length chunk seen */
 
     /* Buffered body tail read together with headers */
     unsigned char leftover[CFFS_MAX_HEADERS_BYTES];
