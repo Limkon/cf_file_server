@@ -82,6 +82,7 @@ const SIZE=6*1024*1024;
       const s=this; s.upload={}; s.responseType=''; s.status=0; s.responseText='';
       s.timeout=0;
       s.open=function(){};
+      s.abort=function(){ if(s.onabort)s.onabort(); };
       s.send=function(body){
         assignedTimeout=s.timeout;
         if(s.upload.onprogress)s.upload.onprogress({lengthComputable:true,loaded:body.size});
@@ -222,6 +223,8 @@ def main() -> int:
             return 1
         if not any("长时间无进展" in s for s in states):
             print("FAIL: silence never tripped the idle watchdog")
+            for st in states[:8]:
+                print("   state: " + st)
             return 1
         js = fetch_page_js()
         for needle, why in (

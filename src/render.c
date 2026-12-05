@@ -270,7 +270,7 @@ static const char *GRID_CSS =
  * constant because one C string literal must stay under 4095 bytes. */
 /* Upload request plumbing, kept in its own literal (4095-byte limit). */
 static const char *UPLOAD_JS_X =
-        "function upChunk(url,blob,tries,onBytes,onRetry){\n"
+        "function upChunk(url,blob,tries,onBytes,onRetry,onVerify){\n"
         "  return new Promise(function(resolve){\n"
         "    var a=0;\n"
         "    function attempt(){\n"
@@ -314,10 +314,23 @@ static const char *UPLOAD_JS_X =
         "      xhr.upload.onloadstart=function(){lastActive=Date.now();};\n"
         "      xhr.send(blob);\n"
         "    }\n"
+        /* Retrying is a LAST resort: it resends the whole file. If the bytes
+         * actually landed and only the reply was lost, resending doubles the
+         * time, burns the quota and (with overwrite=0) can leave a second copy.
+         * onVerify asks the server "is it already there at the right size?" and
+         * a positive answer ends the upload as a success. */
         "    function retry(reason){\n"
         "      a++;\n"
+        "      onRetry&&onRetry(reason,a,tries);\n"
+        "      if(onVerify){\n"
+        "        onVerify(function(found){if(found){resolve({ok:true,verified:true});}\n"
+        "          else again(reason);});\n"
+        "        return;\n"
+        "      }\n"
+        "      again(reason);\n"
+        "    }\n"
+        "    function again(reason){\n"
         "      if(a>=tries){resolve(null);return;}\n"
-        "      if(onRetry)onRetry(reason,a,tries);\n"
         "      setTimeout(attempt,600*a);\n"
         "    }\n"
         "    attempt();\n"
@@ -360,7 +373,7 @@ static const char *UPLOAD_JS =
         "async function uploadOne(f,relName,idx,total,baseOff,baseTotal){\n"
         "  var totalSize=f.size,t0=Date.now(),saved=relName;\n"
         "  var sid=newUploadId();\n"
-        "  var waitTimer=null,waitFrom=0,doneSpd='';\n"
+        "  var waitTimer=null,waitFrom=0,doneSpd='',sentNote='',lastSent=0;\n"
         "  function report(sent,label,note){\n"
         "    var done=baseOff+sent;\n"
         /* Never show 100% before the server confirmed the file: 99% used to be
@@ -383,20 +396,46 @@ static const char *UPLOAD_JS =
          * commit the file, which is where a slow tunnel actually spends time.
          * A ticking counter proves the page is alive instead of appearing
          * frozen at 99% with no explanation. */
-        "  function waiting(sent){report(sent,relName,'正在等待服务器保存 '+Math.round((Date.now()-waitFrom)/1000)+'s...');}\n"
+        "  function waiting(sent){\n"
+        /* Only meaningful once the whole body is out; a retry resets the bar
+         * and would otherwise report a nonsense counter. */
+        "    if(sent<totalSize){report(sent,relName);return;}\n"
+        "    report(sent,relName,'正在等待服务器保存 '+Math.round((Date.now()-waitFrom)/1000)+'s...');}\n"
         /* Show both halves of the time so a slow upload is attributable without
          * a debugger: "上传" is the browser->server transfer, "保存" is how long
          * the server took to confirm. Whichever dominates tells the user whether
          * it was the link or the program. */
         "  var sendEnd=0;\n"
+        /* Ask the server whether the previous attempt already landed. A 404
+         * or a network error means "no", so the retry proceeds normally. */
+        "  function verify(cb){\n"
+        "    var v='/api/verify?path='+encodeURIComponent(CUR_PATH)+'&name='+encodeURIComponent(saved)+'&size='+totalSize;\n"
+        "    var x=new XMLHttpRequest();\n"
+        "    x.open('POST',v,true);\n"
+        "    x.onload=function(){var r=null;try{r=JSON.parse(x.responseText);}catch(e){}\n"
+        "      cb(!!(r&&r.ok&&r.exists));};\n"
+        "    x.onerror=function(){cb(false);};\n"
+        "    try{x.send(null);}catch(e){cb(false);}\n"
+        "  }\n"
         "  var j=await upChunk(u,f,3,\n"
         "    function(sent){if(sent>=totalSize&&!waitTimer){waitFrom=Date.now();\n"
         "        sendEnd=waitFrom;\n"
-        "        waitTimer=setInterval(function(){waiting(totalSize);},1000);}\n"
-        "      waiting(sent);},\n"
-        "    function(reason,a,tries){report(totalSize,relName,reason+'，第 '+a+'/'+tries+' 次重试');});\n"
+        "        waitTimer=setInterval(function(){if(!sentNote)waiting(totalSize);},1000);}\n"
+        "      lastSent=sent;waiting(sent);},\n"
+        "    function(reason,a,tries){\n"
+        /* A body that stopped short is the signature of the link dropping it,
+         * not of the server refusing it: name that explicitly. */
+        "      if(lastSent>0&&lastSent<totalSize){\n"
+        "        var pctGot=Math.round(lastSent/totalSize*100);\n"
+        "        sentNote='传到 '+pctGot+'% 时连接被中断';}\n"
+        "      if(waitTimer){clearInterval(waitTimer);waitTimer=null;}\n"
+        "      report(lastSent,relName,reason+'，第 '+a+'/'+tries+' 次重试');},\n"
+        "    verify);\n"
         "  if(waitTimer){clearInterval(waitTimer);waitTimer=null;}\n"
-        "  if(!j)throw new Error('上传失败: '+relName);\n"
+        /* Say WHY, and say what the user can do. "上传失败" alone gave them no
+         * way to tell a dead tunnel from a rejected file, and the 0%..99% loop
+         * looked like the page was looping for no reason. */
+        "  if(!j)throw new Error(sentNote?('上传中断：'+sentNote):('上传失败（多次重试均未完成）'));\n"
         "  if(j.name&&j.name!==saved)saved=j.name;\n"
         "  var now=Date.now(),sendSec=((sendEnd||now)-t0)/1000;\n"
         "  var waitSec=waitFrom?((now-waitFrom)/1000):0;\n"
