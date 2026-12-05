@@ -53,6 +53,9 @@ jobs:
           # A lost reply must not resend the whole file; the client asks
           # /api/verify first and stops when the bytes already landed.
           python3 scripts/check_upload_verify.py
+          # The Windows build has no console (-mwindows), so diagnostics must go
+          # to a file next to config.ini or they are unobservable.
+          python3 scripts/check_server_log.py
 
       - name: Check upload progress survives a big folder
         run: |
@@ -133,7 +136,7 @@ jobs:
       - name: Compile console and background executables
         run: |
           COMMON="-O2 -Wall -Wextra -Wpedantic -std=gnu11 -Iinclude"
-          SOURCES="src/platform.c src/util.c src/config.c src/path_guard.c src/http.c src/audit.c src/auth.c src/trash.c src/share.c src/tls.c src/search.c src/render.c src/handlers.c src/server.c src/win_service.c src/zip_archive.c src/win_ui.c src/main.c"
+          SOURCES="src/platform.c src/util.c src/config.c src/path_guard.c src/http.c src/audit.c src/log.c src/auth.c src/trash.c src/share.c src/tls.c src/search.c src/render.c src/handlers.c src/server.c src/win_service.c src/zip_archive.c src/win_ui.c src/main.c"
           x86_64-w64-mingw32-windres -Iinclude resources/resource.rc -O coff -o app-resource.o
           if ! x86_64-w64-mingw32-gcc $COMMON -DCFFS_WIN_GUI -mwindows $SOURCES app-resource.o -o cf_file_server.exe -lws2_32 -lshell32 -lcomctl32 -ladvapi32 -lbcrypt -lcomdlg32 -s >windows-build.log 2>&1; then
             sed 's/^/::error::/' windows-build.log

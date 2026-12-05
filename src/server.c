@@ -3,6 +3,7 @@
 #include "auth.h"
 #include "handlers.h"
 #include "http.h"
+#include "log.h"
 #include "share.h"
 #include "tls.h"
 #include "trash.h"
@@ -135,6 +136,11 @@ static sock_t open_listen_socket(const server_config_t *cfg, int port, const cha
 int server_run_forever(server_config_t *cfg) {
     auth_bruteforce_init();
     audit_init();
+    /* Open server.log beside config.ini. The Windows GUI build is linked with
+     * -mwindows and therefore has no console, so without this file every
+     * diagnostic line (including the upload throughput figures) goes nowhere. */
+    log_init(cfg->config_file);
+    log_msg("[启动] 日志文件: %s\n", log_path());
     audit_set_target(cfg);
     share_init(cfg);
 
@@ -173,6 +179,10 @@ int server_run_forever(server_config_t *cfg) {
     printf("============================================================\n");
     printf("  %s 已启动!\n", cfg->title);
     printf("  本地访问地址   : http://%s:%d\n", cfg->bind_addr, cfg->port);
+    /* Same summary in the file: the GUI build has no console at all, so this
+     * line is the only proof the server actually came up. */
+    log_msg("[启动] %s 监听 http://%s:%d，配置 %s\n", cfg->title,
+            cfg->bind_addr, cfg->port, cfg->config_file);
     if (TLS_IS_ACTIVE(cfg)) {
         printf("  局域网 HTTPS   : https://%s:%d  (证书: %s)\n",
                cfg->bind_addr, cfg->https_port, cfg->https_cert);
