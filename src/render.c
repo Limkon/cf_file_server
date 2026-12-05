@@ -268,8 +268,67 @@ static const char *GRID_CSS =
  * own constant so no single literal exceeds the 4095-char ISO C minimum. */
 /* Upload pipeline: chunked transfer with per-chunk progress. Kept in its own
  * constant because one C string literal must stay under 4095 bytes. */
+/* Upload request plumbing, kept in its own literal (4095-byte limit). */
+static const char *UPLOAD_JS_X =
+        "function upChunk(url,blob,tries,onBytes,onRetry){\n"
+        "  return new Promise(function(resolve){\n"
+        "    var a=0;\n"
+        "    function attempt(){\n"
+        "      var xhr=new XMLHttpRequest();\n"
+        "      xhr.open('POST',url,true);\n"
+        "      xhr.responseType='text';\n"
+        /* No xhr.timeout: that timer covers the WHOLE request, not idleness, so
+         * a 90s cap aborted any file that legitimately needed longer over a
+         * slow tunnel -- which is exactly the 5MB+ failures. A watchdog is used
+         * instead: it only gives up when no progress arrives for a long time. */
+        "      var lastActive=Date.now(),dead=false;\n"
+        "      var wd=setInterval(function(){\n"
+        "        if(dead)return;\n"
+        "        if(Date.now()-lastActive>STALL_MS){\n"
+        "          dead=true;clearInterval(wd);\n"
+        "          try{xhr.abort();}catch(e){}\n"
+        "          retry('长时间无进展');\n"
+        "        }\n"
+        "      },1000);\n"
+        "      function stop(){dead=true;clearInterval(wd);}\n"
+        "      if(xhr.upload&&onBytes){\n"
+        "        xhr.upload.onprogress=function(ev){\n"
+        "          if(ev.lengthComputable){lastActive=Date.now();onBytes(ev.loaded);}\n"
+        "        };\n"
+        "      }\n"
+        "      xhr.onload=function(){\n"
+        "        stop();\n"
+        "        var j=null;\n"
+        "        try{j=JSON.parse(xhr.responseText);}catch(e){}\n"
+        "        if(j&&j.ok){resolve(j);return;}\n"
+        "        if(xhr.status>=400&&xhr.status<500){resolve(null);return;}\n"
+        /* A 2xx that did not parse must be retried, but a plain retry loop is
+         * what made the bar look stuck; keep the caller informed. */
+        "        retry(j&&j.error?j.error:'响应不完整');\n"
+        "      };\n"
+        "      xhr.onerror=function(){stop();retry('网络中断');};\n"
+        "      xhr.ontimeout=function(){stop();retry('响应超时');};\n"
+        "      xhr.onabort=function(){stop();};\n"
+        /* Bytes still moving counts as progress too: a slow tunnel must not be
+         * mistaken for a dead one. */
+        "      xhr.upload.onloadstart=function(){lastActive=Date.now();};\n"
+        "      xhr.send(blob);\n"
+        "    }\n"
+        "    function retry(reason){\n"
+        "      a++;\n"
+        "      if(a>=tries){resolve(null);return;}\n"
+        "      if(onRetry)onRetry(reason,a,tries);\n"
+        "      setTimeout(attempt,600*a);\n"
+        "    }\n"
+        "    attempt();\n"
+        "  });\n"
+        "}\n";
+
 static const char *UPLOAD_JS =
         "var UP_CANCEL=false;\n"
+        /* Give up on an upload only after this long with device-visible
+         * progress. It bounds a dead link without capping a slow transfer. */
+        "var STALL_MS=180000;\n"
         "function upEl(id){return document.getElementById(id);}\n"
         "function upShow(msg,pct){\n"
         "  var box=upEl('progBox');if(!box)return;\n"
@@ -284,43 +343,7 @@ static const char *UPLOAD_JS =
          * frozen at one number. */
         /* retry labels let the bar say what is happening instead of freezing
          * on a percentage while a silent retry loop runs. */
-        "function upChunk(url,blob,tries,onBytes,onRetry){\n"
-        "  return new Promise(function(resolve){\n"
-        "    var a=0;\n"
-        "    function attempt(){\n"
-        "      var xhr=new XMLHttpRequest();\n"
-        "      xhr.open('POST',url,true);\n"
-        "      xhr.responseType='text';\n"
-        /* Without an explicit timeout a stalled tunnel keeps the request alive
-         * indefinitely: the bar sits at 99% and the retry never fires. */
-        "      xhr.timeout=90000;\n"
-        "      if(xhr.upload&&onBytes){\n"
-        "        xhr.upload.onprogress=function(ev){\n"
-        "          if(ev.lengthComputable)onBytes(ev.loaded);\n"
-        "        };\n"
-        "      }\n"
-        "      xhr.onload=function(){\n"
-        "        var j=null;\n"
-        "        try{j=JSON.parse(xhr.responseText);}catch(e){}\n"
-        "        if(j&&j.ok){resolve(j);return;}\n"
-        "        if(xhr.status>=400&&xhr.status<500){resolve(null);return;}\n"
-        /* A 2xx that did not parse must be retried, but a plain retry loop is
-         * what made the bar look stuck; keep the caller informed. */
-        "        retry(j&&j.error?j.error:'响应不完整');\n"
-        "      };\n"
-        "      xhr.onerror=function(){retry('网络中断');};\n"
-        "      xhr.ontimeout=function(){retry('响应超时');};\n"
-        "      xhr.send(blob);\n"
-        "    }\n"
-        "    function retry(reason){\n"
-        "      a++;\n"
-        "      if(a>=tries){resolve(null);return;}\n"
-        "      if(onRetry)onRetry(reason,a,tries);\n"
-        "      setTimeout(attempt,600*a);\n"
-        "    }\n"
-        "    attempt();\n"
-        "  });\n"
-        "}\n"
+        
         /* One id per file upload, so a retried whole-file POST is recognised as
          * the same upload instead of turning into "name (1).ext". */
         "function newUploadId(){\n"
@@ -1266,6 +1289,7 @@ int render_directory_html(server_config_t *cfg, const http_request_t *req, const
         "  const body = document.getElementById('pvBody'); body.innerHTML = '';\n"
         "  document.getElementById('pvModal').classList.remove('open');\n"
         "}\n");
+    sb_append_str(out, UPLOAD_JS_X);
     sb_append_str(out, UPLOAD_JS);
     sb_append_str(out, UPLOAD_JS_UI);
     sb_append_str(out, DROPZONE_JS);

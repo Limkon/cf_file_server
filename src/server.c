@@ -40,7 +40,10 @@ static void client_worker_fn(void *arg) {
     snprintf(peer_ip, sizeof(peer_ip), "%s", w->peer_ip);
     free(w);
 
-    sock_set_timeouts(client, use_tls ? 60000 : 30000);
+    /* 120s idle timeout. The previous 30s could cut a legitimately slow upload
+     * mid-body on a congested link; the timeout only fires when the socket is
+     * silent, so a transfer that keeps moving is never interrupted. */
+    sock_set_timeouts(client, 120000);
 
     void *session = NULL;
     if (use_tls) {
