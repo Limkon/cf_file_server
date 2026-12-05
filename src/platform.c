@@ -164,6 +164,12 @@ int64_t fs_ftell64(FILE *fp) {
     return _ftelli64(fp);
 }
 
+int fs_truncate_here(FILE *fp) {
+    if (!fp) return -1;
+    fflush(fp);
+    return _chsize_s(_fileno(fp), _ftelli64(fp)) == 0 ? 0 : -1;
+}
+
 int platform_random_bytes(unsigned char *buf, size_t len) {
     if (!buf || len == 0) return 0;
     /* BCryptGenRandom with BCRYPT_USE_SYSTEM_PREFERRED_RNG needs no provider
@@ -291,6 +297,7 @@ int platform_power_action(bool restart) {
 #include <signal.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <unistd.h>
 
 struct fs_dir_s {
     DIR *dp;
@@ -424,6 +431,12 @@ int fs_fseek64(FILE *fp, uint64_t offset, int origin) {
 
 int64_t fs_ftell64(FILE *fp) {
     return (int64_t)ftello(fp);
+}
+
+int fs_truncate_here(FILE *fp) {
+    if (!fp) return -1;
+    fflush(fp);
+    return ftruncate(fileno(fp), (off_t)ftello(fp)) == 0 ? 0 : -1;
 }
 
 int platform_random_bytes(unsigned char *buf, size_t len) {

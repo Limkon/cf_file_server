@@ -463,10 +463,14 @@ static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_
     }
 
     /* offset=0 starts a new file. "overwrite=0" keeps existing files intact by
-     * picking "name (1).ext" instead, which lets folder uploads merge safely. */
+     * picking "name (1).ext" instead, which lets folder uploads merge safely.
+     * The chosen name is echoed back because a chunked upload keeps sending
+     * chunks: without it they would go to the original name, leaving a
+     * truncated fragment under the new name and stale bytes on the old one. */
     char ovw[16] = {0};
     bool allow_overwrite = !(query_get_param(req->query, "overwrite", ovw, sizeof(ovw)) == 0 &&
                              strcmp(ovw, "0") == 0);
+    bool renamed = false;
     if (offset == 0 && !allow_overwrite) {
         fs_info_t existing;
         if (fs_stat_utf8(target_real, &existing) == 0 && existing.exists) {
@@ -492,6 +496,7 @@ static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_
                 if (fs_stat_utf8(cand_real, &probe) != 0 || !probe.exists) {
                     snprintf(fname, sizeof(fname), "%s", cand);
                     snprintf(target_real, sizeof(target_real), "%s", cand_real);
+                    renamed = true;
                     break;
                 }
             }
@@ -539,10 +544,19 @@ static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_
     }
 
     free(buf);
-    fclose(fp);
 
     if (!write_ok) {
+        fclose(fp);
         send_json_err(client, 500, "文件分片写入中断或磁盘已满");
+        return;
+    }
+    /* The last chunk defines the real length: a shorter file that reused a
+     * longer name used to keep the stale tail of the old content. Truncate
+     * while the handle is still open, then close. */
+    bool fit_ok = (fs_truncate_here(fp) == 0);
+    fclose(fp);
+    if (!fit_ok) {
+        send_json_err(client, 500, "文件长度修正失败");
         return;
     }
     {
@@ -551,7 +565,17 @@ static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_
                  (unsigned long long)(req->content_length));
         audit_log(cfg, req->client_ip, req->auth_user, "UPLOAD", detail, "OK");
     }
-    send_json_ok(client);
+    if (renamed) {
+        strbuf_t sb;
+        sb_init(&sb, 128);
+        sb_append_str(&sb, "{\"ok\":true,\"name\":\"");
+        sb_append_json_escaped(&sb, fname);
+        sb_append_str(&sb, "\"}");
+        http_send_json(client, 200, sb.data);
+        sb_free(&sb);
+    } else {
+        send_json_ok(client);
+    }
 }
 
 static void handle_api_mkdir(server_config_t *cfg, sock_t client, const http_request_t *req) {
