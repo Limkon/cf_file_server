@@ -17,3 +17,8 @@ certs/
 .DS_Store
 *.swp
 __pycache__/
+
+# Local test harness only
+node_modules/
+package-lock.json
+package.json

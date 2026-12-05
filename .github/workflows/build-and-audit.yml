@@ -43,6 +43,14 @@ jobs:
           # a Content-Length.
           python3 scripts/check_chunked_upload.py
 
+      - name: Check upload progress survives a big folder
+        run: |
+          # collectEntries recursed once per file; a 2000-file folder blew the
+          # JS stack and the progress box stayed on "正在读取拖入的文件..."
+          # while uploading nothing at all.
+          npm install jsdom --silent
+          python3 scripts/check_upload_progress.py
+
       - name: Compile with strict warnings (OpenSSL / HTTPS enabled)
         run: |
           make clean
