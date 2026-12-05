@@ -146,6 +146,10 @@ int http_read_request_headers(sock_t client, http_request_t *req) {
             for (char *p = hval; *p; p++) {
                 if (strncasecmp_c(p, "chunked", 7) == 0) { req->chunked = true; break; }
             }
+        } else if (strncasecmp_c(hname, "Expect", 6) == 0) {
+            for (char *p = hval; *p; p++) {
+                if (strncasecmp_c(p, "100-continue", 12) == 0) { req->expect_continue = true; break; }
+            }
         } else if (strncasecmp_c(hname, "Content-Length", 15) == 0) {
             req->content_length = (uint64_t)strtoull(hval, NULL, 10);
         } else if (strncasecmp_c(hname, "X-CFFS-Power-Confirm", 20) == 0) {
@@ -161,6 +165,15 @@ int http_read_request_headers(sock_t client, http_request_t *req) {
         } else if (strncasecmp_c(hname, "X-Real-IP", 9) == 0) {
             snprintf(req->x_real_ip, sizeof(req->x_real_ip), "%s", hval);
         }
+    }
+
+    /* Answer "Expect: 100-continue" immediately. A browser/curl with a large
+     * body sends headers first and waits for this interim response; some
+     * proxies hold it back for many seconds, which the upload page shows as a
+     * bar frozen at 99% before a single byte has been accepted. */
+    if (req->expect_continue) {
+        static const char cont[] = "HTTP/1.1 100 Continue\r\n\r\n";
+        (void)transport_write(client, g_tls_session, cont, sizeof(cont) - 1);
     }
 
     return 0;
