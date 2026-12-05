@@ -148,6 +148,13 @@ def main() -> int:
         print(f"FAIL: server took {srv_slow:.1f}s for a body the client sent in "
               f"{slow:.1f}s -- the program added delay on top of the link")
         return 1
+    # The figure must also track the client's time DOWNWARD. clock() measures CPU
+    # time, and a thread blocked in recv() burns none, so it reported ~0s for a
+    # 30s upload -- a plausible-looking number that was simply wrong.
+    if srv_slow < slow * 0.8:
+        print(f"FAIL: server reported {srv_slow:.1f}s for a body the client sent "
+              f"in {slow:.1f}s -- the clock is not measuring wall time")
+        return 1
 
     # 32MB arrives over loopback; the program must not spend seconds on it.
     srv_fast = rows["fast32.bin"][1]

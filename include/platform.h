@@ -69,6 +69,10 @@ int platform_init(void);
 void platform_cleanup(void);
 void sock_close(sock_t s);
 int sock_set_timeouts(sock_t s, int timeout_ms);
+/* Monotonic wall-clock milliseconds. Unlike clock(), it keeps counting while
+ * the thread blocks on a socket, which is what an upload-throughput figure
+ * needs. Only differences are meaningful. */
+int64_t platform_monotonic_ms(void);
 /* Cryptographically strong random bytes (CSPRNG). Returns 0 on success. */
 int platform_random_bytes(unsigned char *buf, size_t len);
 

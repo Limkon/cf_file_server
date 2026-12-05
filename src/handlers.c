@@ -706,8 +706,10 @@ static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_
      * that needs 90s for 10MB and a server that is slow to write look exactly
      * the same from the browser. Printing bytes/seconds tells them apart from
      * one line of console output. */
-    struct timespec up_t0;
-    timespec_get(&up_t0, TIME_UTC);
+    /* Monotonic wall clock, not clock(): the thread blocks in recv() for most
+     * of an upload, and clock() would measure ~0 CPU seconds and report a
+     * nonsense throughput. */
+    int64_t up_t0 = platform_monotonic_ms();
 
     /* 256KB: fewer read/write syscalls per upload. On Windows each small write
      * costs far more than on Linux, and a 5MB+ file over a tunnel used to be
@@ -747,10 +749,7 @@ static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_
     req->content_length = written;
 
     {
-        struct timespec up_t1;
-        timespec_get(&up_t1, TIME_UTC);
-        double secs = (double)(up_t1.tv_sec - up_t0.tv_sec) +
-                      (double)(up_t1.tv_nsec - up_t0.tv_nsec) / 1e9;
+        double secs = (double)(platform_monotonic_ms() - up_t0) / 1000.0;
         if (secs < 0.001) secs = 0.001;
         fprintf(stderr, "[上传] 接收完成 %s: %llu 字节 / %.2f 秒 = %.2f MB/s <- %s\n%s",
                 fname, (unsigned long long)written, secs,
