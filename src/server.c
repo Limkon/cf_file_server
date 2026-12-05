@@ -12,6 +12,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+#include <ws2tcpip.h>
+#else
+#include <netinet/tcp.h>
+#endif
+
 /* Poll read-ready flag: WinSock spells it differently from POSIX. */
 #ifdef _WIN32
 #define POLLIN_EVT POLLRDNORM
@@ -44,6 +50,29 @@ static void client_worker_fn(void *arg) {
      * mid-body on a congested link; the timeout only fires when the socket is
      * silent, so a transfer that keeps moving is never interrupted. */
     sock_set_timeouts(client, 120000);
+
+    /* Large socket buffers. A tunnel to the client has a big bandwidth-delay
+     * product; the default receive window makes the sender stall waiting for
+     * ACKs and turns a wide link into a slow trickle. These are best effort:
+     * the OS clamps them to its own maximum, so failure is not an error.
+     * TCP_NODELAY matters for latency of the small JSON replies. */
+    {
+        int sockbuf = 1 << 20; /* 1MB, clamped by the OS */
+#ifdef _WIN32
+        /* Deliberately NOT touching SO_RCVBUF on Windows: setting it disables
+         * the receive-window auto-tuning that Vista+ does well, and a fixed 1MB
+         * window is usually slower than what autotuning would pick. Send buffer
+         * and TCP_NODELAY are safe. */
+        setsockopt(client, SOL_SOCKET, SO_SNDBUF, (const char *)&sockbuf, sizeof(sockbuf));
+        int nodelay = 1;
+        setsockopt(client, IPPROTO_TCP, TCP_NODELAY, (const char *)&nodelay, sizeof(nodelay));
+#else
+        setsockopt(client, SOL_SOCKET, SO_RCVBUF, &sockbuf, sizeof(sockbuf));
+        setsockopt(client, SOL_SOCKET, SO_SNDBUF, &sockbuf, sizeof(sockbuf));
+        int nodelay = 1;
+        setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &nodelay, sizeof(nodelay));
+#endif
+    }
 
     void *session = NULL;
     if (use_tls) {
