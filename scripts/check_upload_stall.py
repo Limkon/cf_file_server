@@ -74,10 +74,10 @@ const BASE=process.env.BASE;
 const AUTH='Basic '+Buffer.from('admin:pw').toString('base64');
 const SIZE=6*1024*1024;
 (async()=>{
-  const html=await (await fetch(BASE+'/d',{headers:{Authorization:AUTH}})).text();
+  const html=await (await fetch(BASE+'/d?stall_ms='+process.env.STALL_MS,{headers:{Authorization:AUTH}})).text();
   const states=[];
   let assignedTimeout=0;
-  const dom=new JSDOM(html,{url:BASE+'/d',runScripts:'dangerously',beforeParse(w){
+  const dom=new JSDOM(html,{url:BASE+'/d?stall_ms='+process.env.STALL_MS,runScripts:'dangerously',beforeParse(w){
     w.XMLHttpRequest=function(){
       const s=this; s.upload={}; s.responseType=''; s.status=0; s.responseText='';
       s.timeout=0;
@@ -95,15 +95,12 @@ const SIZE=6*1024*1024;
   }});
   const W=dom.window, D=W.document;
   await new Promise(r=>setTimeout(r,300));
-  // Shrink the idle threshold so the watchdog fires inside the test window
-  // instead of after the real three minutes.
-  W.STALL_MS=2500;
   const obs=setInterval(()=>{
     const t=D.getElementById('progText');
     if(t&&t.textContent)states.push(t.textContent);
   },200);
   W.uploadSelected([{f:new Blob([Buffer.alloc(SIZE)]),rel:'stall.bin'}]).catch(()=>{});
-  await new Promise(r=>setTimeout(r,9000));
+  await new Promise(r=>setTimeout(r,16000));
   clearInterval(obs);
   console.log(JSON.stringify({states:states,timeout:assignedTimeout}));
   process.exit(0);
@@ -117,9 +114,9 @@ const BASE=process.env.BASE;
 const AUTH='Basic '+Buffer.from('admin:pw').toString('base64');
 const SIZE=6*1024*1024;
 (async()=>{
-  const html=await (await fetch(BASE+'/d',{headers:{Authorization:AUTH}})).text();
+  const html=await (await fetch(BASE+'/d?stall_ms='+process.env.STALL_MS,{headers:{Authorization:AUTH}})).text();
   const states=[]; let aborted=0, done=null;
-  const dom=new JSDOM(html,{url:BASE+'/d',runScripts:'dangerously',beforeParse(w){
+  const dom=new JSDOM(html,{url:BASE+'/d?stall_ms='+process.env.STALL_MS,runScripts:'dangerously',beforeParse(w){
     w.XMLHttpRequest=function(){
       const s=this; s.upload={}; s.responseType=''; s.status=200; s.responseText='';
       s.timeout=0;
@@ -145,7 +142,6 @@ const SIZE=6*1024*1024;
   }});
   const W=dom.window, D=W.document;
   await new Promise(r=>setTimeout(r,300));
-  W.STALL_MS=2500;
   const obs=setInterval(()=>{const t=D.getElementById('progText'); if(t&&t.textContent)states.push(t.textContent);},150);
   done=await W.uploadSelected([{f:new Blob([Buffer.alloc(SIZE)]),rel:'slow.bin'}]).then(r=>'resolved').catch(e=>'rejected:'+String(e));
   clearInterval(obs);
@@ -158,7 +154,7 @@ const SIZE=6*1024*1024;
 def run_harness(node: str, tmp: Path, name: str, src: str) -> dict:
     path = tmp / f"{name}.js"
     path.write_text(src, encoding="utf-8")
-    env = dict(os.environ, BASE=f"http://127.0.0.1:{PORT}")
+    env = dict(os.environ, BASE=f"http://127.0.0.1:{PORT}", STALL_MS="6000")
     env["NODE_PATH"] = str(ROOT / "node_modules")
     out = subprocess.run([node, str(path)], capture_output=True, text=True,
                          timeout=120, env=env)
@@ -187,7 +183,7 @@ def main() -> int:
     try:
         harness = tmp / "stall.js"
         harness.write_text(HARNESS, encoding="utf-8")
-        env = dict(os.environ, BASE=f"http://127.0.0.1:{PORT}")
+        env = dict(os.environ, BASE=f"http://127.0.0.1:{PORT}", STALL_MS="6000")
         env["NODE_PATH"] = str(ROOT / "node_modules")
         out = subprocess.run([node, str(harness)], capture_output=True,
                              text=True, timeout=120, env=env)

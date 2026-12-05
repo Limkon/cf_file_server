@@ -56,6 +56,8 @@ jobs:
           # The Windows build has no console (-mwindows), so diagnostics must go
           # to a file next to config.ini or they are unobservable.
           python3 scripts/check_server_log.py
+          # A tunnel caps one request at 100s; the file must travel in pieces.
+          python3 scripts/check_upload_pieces.py
 
       - name: Check upload progress survives a big folder
         run: |
