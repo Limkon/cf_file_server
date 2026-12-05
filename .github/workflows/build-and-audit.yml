@@ -34,6 +34,15 @@ jobs:
           node --version
           python3 scripts/check_web_js.py
 
+      - name: Check chunked-transfer uploads stay intact
+        run: |
+          # A browser posts a Blob through fetch() with no Content-Length, so
+          # the body arrives "Transfer-Encoding: chunked". Ignoring that header
+          # created an empty file and reset the connection, or produced several
+          # damaged fragments. curl never reproduces it because it always sends
+          # a Content-Length.
+          python3 scripts/check_chunked_upload.py
+
       - name: Compile with strict warnings (OpenSSL / HTTPS enabled)
         run: |
           make clean

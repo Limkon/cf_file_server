@@ -527,12 +527,19 @@ static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_
         return;
     }
 
-    uint64_t remain = req->content_length;
+    /* A chunked body has no advertised length: keep reading until the framing
+     * says the body ended. A Content-Length body stops at its byte count. */
+    uint64_t want_total = req->content_length;
+    uint64_t written = 0;
     bool write_ok = true;
-    while (remain > 0) {
-        size_t want = (remain < buf_sz) ? (size_t)remain : buf_sz;
+    while (req->chunked ? written < want_total || !req->chunk_done : written < want_total) {
+        size_t want = buf_sz;
+        if (!req->chunked && want_total - written < buf_sz) want = (size_t)(want_total - written);
         int n = http_read_body_chunk(client, req, buf, want);
         if (n <= 0) {
+            /* A well-formed chunked body ends with the zero-length chunk and
+             * http_read_body_chunk reports that as 0 with chunk_done set. */
+            if (req->chunked && req->chunk_done) break;
             write_ok = false;
             break;
         }
@@ -540,10 +547,11 @@ static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_
             write_ok = false;
             break;
         }
-        remain -= (uint64_t)n;
+        written += (uint64_t)n;
     }
 
     free(buf);
+    req->content_length = written;
 
     if (!write_ok) {
         fclose(fp);
