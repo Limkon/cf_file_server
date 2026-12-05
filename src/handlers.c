@@ -702,6 +702,15 @@ static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_
             (unsigned long long)req->content_length, req->client_ip);
     fflush(stderr);
 
+    /* Timing breadcrumb. Without it a slow upload is unattributable: a tunnel
+     * that needs 90s for 10MB and a server that is slow to write look exactly
+     * the same from the browser. Printing bytes/seconds tells them apart from
+     * one line of console output. */
+    /* Monotonic wall clock, not clock(): the thread blocks in recv() for most
+     * of an upload, and clock() would measure ~0 CPU seconds and report a
+     * nonsense throughput. */
+    int64_t up_t0 = platform_monotonic_ms();
+
     /* 256KB: fewer read/write syscalls per upload. On Windows each small write
      * costs far more than on Linux, and a 5MB+ file over a tunnel used to be
      * dominated by that overhead. */
@@ -738,6 +747,16 @@ static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_
 
     free(buf);
     req->content_length = written;
+
+    {
+        double secs = (double)(platform_monotonic_ms() - up_t0) / 1000.0;
+        if (secs < 0.001) secs = 0.001;
+        fprintf(stderr, "[上传] 接收完成 %s: %llu 字节 / %.2f 秒 = %.2f MB/s <- %s\n%s",
+                fname, (unsigned long long)written, secs,
+                (double)written / 1048576.0 / secs, req->client_ip,
+                write_ok ? "" : "[上传] 上行提前中断（客户端或链路断开）\n");
+        fflush(stderr);
+    }
 
     if (!write_ok) {
         fclose(fp);

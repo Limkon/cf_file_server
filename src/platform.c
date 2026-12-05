@@ -170,6 +170,10 @@ int fs_truncate_here(FILE *fp) {
     return _chsize_s(_fileno(fp), _ftelli64(fp)) == 0 ? 0 : -1;
 }
 
+int64_t platform_monotonic_ms(void) {
+    return (int64_t)GetTickCount64();
+}
+
 int platform_random_bytes(unsigned char *buf, size_t len) {
     if (!buf || len == 0) return 0;
     /* BCryptGenRandom with BCRYPT_USE_SYSTEM_PREFERRED_RNG needs no provider
@@ -437,6 +441,12 @@ int fs_truncate_here(FILE *fp) {
     if (!fp) return -1;
     fflush(fp);
     return ftruncate(fileno(fp), (off_t)ftello(fp)) == 0 ? 0 : -1;
+}
+
+int64_t platform_monotonic_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
 int platform_random_bytes(unsigned char *buf, size_t len) {

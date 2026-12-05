@@ -384,15 +384,23 @@ static const char *UPLOAD_JS =
          * A ticking counter proves the page is alive instead of appearing
          * frozen at 99% with no explanation. */
         "  function waiting(sent){report(sent,relName,'正在等待服务器保存 '+Math.round((Date.now()-waitFrom)/1000)+'s...');}\n"
+        /* Show both halves of the time so a slow upload is attributable without
+         * a debugger: "上传" is the browser->server transfer, "保存" is how long
+         * the server took to confirm. Whichever dominates tells the user whether
+         * it was the link or the program. */
+        "  var sendEnd=0;\n"
         "  var j=await upChunk(u,f,3,\n"
-        "    function(sent){if(sent>=totalSize){if(!waitTimer){waitFrom=Date.now();\n"
+        "    function(sent){if(sent>=totalSize&&!waitTimer){waitFrom=Date.now();\n"
+        "        sendEnd=waitFrom;\n"
         "        waitTimer=setInterval(function(){waiting(totalSize);},1000);}\n"
-        "      } waiting(sent);},\n"
+        "      waiting(sent);},\n"
         "    function(reason,a,tries){report(totalSize,relName,reason+'，第 '+a+'/'+tries+' 次重试');});\n"
         "  if(waitTimer){clearInterval(waitTimer);waitTimer=null;}\n"
         "  if(!j)throw new Error('上传失败: '+relName);\n"
         "  if(j.name&&j.name!==saved)saved=j.name;\n"
-        "  report(totalSize,saved);\n"
+        "  var now=Date.now(),sendSec=((sendEnd||now)-t0)/1000;\n"
+        "  var waitSec=waitFrom?((now-waitFrom)/1000):0;\n"
+        "  report(totalSize,saved,'传输 '+sendSec.toFixed(1)+'s · 服务端 '+waitSec.toFixed(1)+'s');\n"
         "  return totalSize;\n"
         "}\n"
         /* Accepts either a FileList or a [{f,rel}] list built by collectEntries,

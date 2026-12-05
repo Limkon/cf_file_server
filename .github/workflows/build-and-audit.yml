@@ -46,6 +46,7 @@ jobs:
           # Moving "<name>.part" onto the final name can block for minutes on
           # Windows (antivirus). That move must not sit before the response.
           python3 scripts/check_upload_finish.py
+          python3 scripts/check_upload_timing.py
 
       - name: Check upload progress survives a big folder
         run: |
