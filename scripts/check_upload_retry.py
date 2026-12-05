@@ -98,6 +98,12 @@ def main() -> int:
                 print(f"FAIL: {label} upload failed: {out[:160]}")
                 return 1
 
+        # The response is sent before the final move completes, so give the
+        # background finisher a moment before inspecting the directory.
+        for _ in range(40):
+            if (tmp / "mnt" / "retry.bin").exists():
+                break
+            time.sleep(0.25)
         stored = sorted(p.name for p in (tmp / "mnt").iterdir())
         if stored != ["retry.bin"]:
             print(f"FAIL: one upload produced {stored}")
@@ -108,6 +114,10 @@ def main() -> int:
 
         # A genuinely different upload must still get its own name.
         out = post(data, 0, "sess-2", total)
+        for _ in range(40):
+            if len(list((tmp / "mnt").iterdir())) >= 2:
+                break
+            time.sleep(0.25)
         stored = sorted(p.name for p in (tmp / "mnt").iterdir())
         if stored != ["retry (1).bin", "retry.bin"]:
             print(f"FAIL: a second upload reused the name: {stored}")

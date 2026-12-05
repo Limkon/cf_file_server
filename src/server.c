@@ -103,6 +103,7 @@ static sock_t open_listen_socket(const server_config_t *cfg, int port, const cha
 int server_run_forever(server_config_t *cfg) {
     auth_bruteforce_init();
     audit_init();
+    audit_set_target(cfg);
     share_init(cfg);
 
     /* Optional HTTPS listener: a failed setup degrades to HTTP-only. */

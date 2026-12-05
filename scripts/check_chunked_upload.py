@@ -102,6 +102,11 @@ def main() -> int:
             return 1
 
         stored = (tmp / "mnt" / name)
+        # The response is sent before the file is moved into place.
+        for _ in range(40):
+            if stored.exists():
+                break
+            time.sleep(0.25)
         if not stored.exists():
             print("FAIL: file was not created")
             return 1

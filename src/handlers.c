@@ -15,6 +15,12 @@
 #include <string.h>
 #include <time.h>
 
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
+
 /* Remembers which on-disk name an upload session ended up using.
  *
  * A chunked upload is retried whenever a response is lost, and the first
@@ -104,6 +110,46 @@ static void upload_session_put(const char *key, const char *name) {
     snprintf(g_upload_sessions[slot].name, sizeof(g_upload_sessions[slot].name), "%s", name);
     g_upload_sessions[slot].last_used = now;
     cffs_mutex_unlock(&g_upload_sessions_mu);
+}
+
+/* Finishing an upload = moving "<name>.part" onto the final name.
+ *
+ * On Windows that move can stall for a long time while an antivirus or the
+ * search indexer still holds the freshly written file. The client has every
+ * byte acknowledged before this runs, so the stall no longer sits between the
+ * last byte and the response. */
+typedef struct {
+    char temp_real[CFFS_MAX_PATH];
+    char target_real[CFFS_MAX_PATH];
+    char detail[1024];
+    char client_ip[128];
+    char user[128];
+} upload_finish_t;
+
+static void upload_finish_fn(void *arg) {
+    upload_finish_t *job = (upload_finish_t *)arg;
+    if (!job) return;
+    /* An antivirus or indexer may hold the fresh file for a while. Retrying a
+     * few times with a short pause turns a permanent failure into a slow
+     * success, and the client already saw the upload confirmed. */
+    for (int attempt = 0; attempt < 60; attempt++) {
+        fs_remove_utf8(job->target_real);
+        if (fs_rename_utf8(job->temp_real, job->target_real) == 0) {
+            audit_log_simple(job->client_ip, job->user, "UPLOAD", job->detail, "OK");
+            free(job);
+            return;
+        }
+#ifdef _WIN32
+        Sleep(500);
+#else
+        usleep(500 * 1000);
+#endif
+    }
+    fs_remove_utf8(job->temp_real);
+    audit_log_simple(job->client_ip, job->user, "UPLOAD", job->detail, "MOVE_FAILED");
+    fprintf(stderr, "[警告] 上传文件保存失败（目标可能被占用）: %s\n", job->target_real);
+    fflush(stderr);
+    free(job);
 }
 
 static void send_json_ok(sock_t client) {
@@ -649,6 +695,13 @@ static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_
     }
     if (offset == 0 && sess_key[0] != '\0') upload_session_put(sess_key, fname);
 
+    /* Console breadcrumb: with a tunnel in front, "stuck at 99%" is either
+     * "the request never arrived" or "it arrived and the finish stalled".
+     * Printing on entry tells the two apart without a debugger. */
+    fprintf(stderr, "[上传] 开始接收 %s (%llu 字节) <- %s\n", fname,
+            (unsigned long long)req->content_length, req->client_ip);
+    fflush(stderr);
+
     size_t buf_sz = 65536;
     unsigned char *buf = (unsigned char *)malloc(buf_sz);
     if (!buf) {
@@ -700,20 +753,21 @@ static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_
         return;
     }
 
-    /* Move the finished upload into place. An existing file may be replaced
-     * here: the client already agreed by reusing this session name. */
-    fs_remove_utf8(target_real);
-    if (fs_rename_utf8(temp_real, target_real) != 0) {
-        fs_remove_utf8(temp_real);
-        send_json_err(client, 500, "无法保存文件（重命名失败）");
-        return;
-    }
-    {
-        char detail[1024];
-        snprintf(detail, sizeof(detail), "%s/%s +%llu字节", vpath, fname,
-                 (unsigned long long)(req->content_length));
-        audit_log(cfg, req->client_ip, req->auth_user, "UPLOAD", detail, "OK");
-    }
+    /* Answer BEFORE moving the file into place, then finish the move on a
+     * background thread.
+     *
+     * On Windows, DeleteFileW / MoveFileW on a just-written large file can
+     * block for minutes while an antivirus or the search indexer holds the
+     * handle. That used to happen between the last byte and the response, so
+     * the browser sat on "waiting for the server" (real report: 109s and
+     * counting) although every byte had already arrived. The payload is safe
+     * under the .part name, so the client can be released first.
+     *
+     * Not even one inline rename() is attempted: on Windows a single call can
+     * block for minutes while an antivirus or the indexer holds the file, and
+     * the call would sit directly between the last byte and the response. The
+     * move and the audit line happen on a detached thread that retries for a
+     * while, so a temporarily locked file still lands instead of failing. */
     if (renamed) {
         strbuf_t sb;
         sb_init(&sb, 128);
@@ -724,6 +778,39 @@ static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_
         sb_free(&sb);
     } else {
         send_json_ok(client);
+    }
+
+    upload_finish_t *job = (upload_finish_t *)malloc(sizeof(*job));
+    bool queued = false;
+    if (job) {
+        snprintf(job->temp_real, sizeof(job->temp_real), "%s", temp_real);
+        snprintf(job->target_real, sizeof(job->target_real), "%s", target_real);
+        snprintf(job->detail, sizeof(job->detail), "%s/%s +%llu字节", vpath, fname,
+                 (unsigned long long)(req->content_length));
+        snprintf(job->client_ip, sizeof(job->client_ip), "%s", req->client_ip);
+        snprintf(job->user, sizeof(job->user), "%s", req->auth_user);
+        if (cffs_thread_detach_spawn(upload_finish_fn, job) == 0) {
+            queued = true;
+        } else {
+            free(job);
+        }
+    }
+    if (!queued) {
+        /* No thread available: finish inline so the file still appears, even
+         * if that means waiting out the antivirus scan here. */
+        fs_remove_utf8(target_real);
+        if (fs_rename_utf8(temp_real, target_real) != 0) {
+            fs_remove_utf8(temp_real);
+            audit_log(cfg, req->client_ip, req->auth_user, "UPLOAD",
+                      temp_real, "MOVE_FAILED");
+            return;
+        }
+    }
+    {
+        char detail[1024];
+        snprintf(detail, sizeof(detail), "%s/%s +%llu字节", vpath, fname,
+                 (unsigned long long)(req->content_length));
+        audit_log(cfg, req->client_ip, req->auth_user, "UPLOAD", detail, "OK");
     }
 }
 
