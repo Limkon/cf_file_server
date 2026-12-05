@@ -10,6 +10,10 @@
 
 static cffs_mutex_t g_audit_lock;
 static bool g_audit_inited = false;
+/* Path snapshot so background workers can log without carrying a config
+ * pointer around (an upload finishes on a detached thread). */
+static char g_audit_path[CFFS_MAX_PATH];
+static bool g_audit_enabled = false;
 
 void audit_init(void) {
     if (g_audit_inited) return;
@@ -52,6 +56,12 @@ static void sanitize_field(const char *src, char *dst, size_t dst_sz) {
         dst[i++] = (*p < 0x20 || *p == 0x7F) ? ' ' : (char)*p;
     }
     dst[i] = '\0';
+}
+
+void audit_set_target(const server_config_t *cfg) {
+    if (!cfg) return;
+    g_audit_enabled = cfg->enable_audit_log;
+    audit_get_path(cfg, g_audit_path, sizeof(g_audit_path));
 }
 
 void audit_log(const server_config_t *cfg, const char *client_ip, const char *user,
@@ -107,6 +117,38 @@ void audit_log(const server_config_t *cfg, const char *client_ip, const char *us
             fprintf(fp, "[%s] %s %s %s %s -> %s\n", ts, ip, usr, opc, det, res);
             fclose(fp);
         }
+    }
+    cffs_mutex_unlock(&g_audit_lock);
+}
+
+/* Same line format, using the path snapshot instead of a config pointer. */
+void audit_log_simple(const char *client_ip, const char *user, const char *op,
+                      const char *detail, const char *result) {
+    if (!g_audit_inited || !g_audit_enabled || g_audit_path[0] == '\0') return;
+
+    char ip[128], usr[128], opc[32], det[512], res[64];
+    sanitize_field(client_ip, ip, sizeof(ip));
+    sanitize_field(user, usr, sizeof(usr));
+    sanitize_field(op, opc, sizeof(opc));
+    sanitize_field(detail, det, sizeof(det));
+    sanitize_field(result, res, sizeof(res));
+
+    time_t now = time(NULL);
+    struct tm tmv;
+    memset(&tmv, 0, sizeof(tmv));
+#ifdef _WIN32
+    localtime_s(&tmv, &now);
+#else
+    if (localtime_r(&now, &tmv) == NULL) memset(&tmv, 0, sizeof(tmv));
+#endif
+    char ts[32];
+    strftime(ts, sizeof(ts), "%Y-%m-%d %H:%M:%S", &tmv);
+
+    cffs_mutex_lock(&g_audit_lock);
+    FILE *fp = fs_fopen_utf8(g_audit_path, "ab");
+    if (fp) {
+        fprintf(fp, "[%s] %s %s %s %s -> %s\n", ts, ip, usr, opc, det, res);
+        fclose(fp);
     }
     cffs_mutex_unlock(&g_audit_lock);
 }

@@ -914,6 +914,10 @@ int render_directory_html(server_config_t *cfg, const http_request_t *req, const
     if (dp && items) {
         fs_dirent_t tmp;
         while (fs_readdir_utf8(dp, &tmp) > 0) {
+            /* An upload in flight lives as "<name>.part" until the background
+             * finisher moves it; showing it would look like a stray file. */
+            size_t nl = strlen(tmp.name);
+            if (nl > 5 && strcmp(tmp.name + nl - 5, ".part") == 0) continue;
             if (count >= cap) {
                 size_t ncap = cap * 2;
                 fs_dirent_t *p = (fs_dirent_t *)realloc(items, ncap * sizeof(fs_dirent_t));

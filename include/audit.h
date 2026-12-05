@@ -24,4 +24,10 @@ void audit_get_path(const server_config_t *cfg, char *out, size_t out_sz);
 void audit_log(const server_config_t *cfg, const char *client_ip, const char *user,
                const char *op, const char *detail, const char *result);
 
+/* Remember the log location for callers that run without a config pointer
+ * (the detached thread that finishes an upload). */
+void audit_set_target(const server_config_t *cfg);
+void audit_log_simple(const char *client_ip, const char *user, const char *op,
+                      const char *detail, const char *result);
+
 #endif /* CFFS_AUDIT_H */
