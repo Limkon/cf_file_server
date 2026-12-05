@@ -312,44 +312,37 @@ static const char *UPLOAD_JS =
         "    attempt();\n"
         "  });\n"
         "}\n"
-        /* One id per file upload. If the first chunk's response is lost the
-         * retry carries the same sid, so the server reopens the file it has
-         * already created instead of naming a second copy "name (1).ext" --
-         * which used to leave a single dropped file behind as several. */
+        /* One id per file upload, so a retried whole-file POST is recognised as
+         * the same upload instead of turning into "name (1).ext". */
         "function newUploadId(){\n"
         "  return Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,10);\n"
         "}\n"
+        /* A file is sent as ONE request with its real length.
+         *
+         * Splitting it into 20MB chunks needed server-side state, retry
+         * bookkeeping and per-chunk renaming, and every miss (lost response,
+         * interrupted chunk, proxy timeout) could leave a fragment or a second
+         * file behind. A single request has none of those states: the server
+         * creates the file, streams the body through, and truncates to what
+         * actually arrived. Browser upload.progress still gives a live bar. */
         "async function uploadOne(f,relName,idx,total,baseOff,baseTotal){\n"
-        "  const CHUNK=20*1024*1024;\n"
-        "  var offset=0,totalSize=f.size,t0=Date.now(),saved=relName;\n"
+        "  var totalSize=f.size,t0=Date.now(),saved=relName;\n"
         "  var sid=newUploadId();\n"
-        "  function report(sentInChunk,chunkStart){\n"
-        "    var done=baseOff+chunkStart+sentInChunk;\n"
+        "  function report(sent,label){\n"
+        "    var done=baseOff+sent;\n"
         "    var pct=baseTotal>0?Math.min(99,Math.round(done/baseTotal*100)):0;\n"
         "    var sec=Math.max((Date.now()-t0)/1000,0.1);\n"
-        "    var spd=(Math.min(done,totalSize)/1048576/sec).toFixed(2);\n"
-        "    upShow('['+(idx+1)+'/'+total+'] '+relName+' '+pct+'% · '+spd+' MB/s',pct);\n"
+        "    var spd=(sent/1048576/sec).toFixed(2);\n"
+        "    upShow('['+(idx+1)+'/'+total+'] '+label+' '+pct+'% · '+spd+' MB/s',pct);\n"
         "  }\n"
-        "  do{\n"
-        "    if(UP_CANCEL)throw new Error('已取消');\n"
-        "    var end=Math.min(offset+CHUNK,totalSize);\n"
-        "    var chunkStart=offset;\n"
-        "    var u='/api/upload?path='+encodeURIComponent(CUR_PATH)+'&name='+encodeURIComponent(saved)+\n"
-        "          '&offset='+offset+'&overwrite=0&total='+totalSize+'&sid='+encodeURIComponent(sid);\n"
-        "    report(0,chunkStart);\n"
-        "    var j=await upChunk(u,f.slice(offset,end),3,function(sent){\n"
-        "      report(sent,chunkStart);\n"
-        "    });\n"
-        "    if(!j)throw new Error('上传失败: '+relName);\n"
-        /* 同名文件已存在时服务端会另存为 “name (1).ext”，后续分片必须跟着改名，
-         * 否则剩余分片会写进原名，留下一个被截断的碎片。 */
-        "    if(j.name&&j.name!==saved){\n"
-        "      saved=j.name;\n"
-        "      relName=saved;\n"
-        "    }\n"
-        "    offset=end;\n"
-        "    report(end-chunkStart,chunkStart);\n"
-        "  }while(offset<totalSize);\n"
+        "  if(UP_CANCEL)throw new Error('已取消');\n"
+        "  var u='/api/upload?path='+encodeURIComponent(CUR_PATH)+'&name='+encodeURIComponent(saved)+\n"
+        "        '&offset=0&overwrite=0&total='+totalSize+'&sid='+encodeURIComponent(sid);\n"
+        "  report(0,relName);\n"
+        "  var j=await upChunk(u,f,3,function(sent){report(sent,relName);});\n"
+        "  if(!j)throw new Error('上传失败: '+relName);\n"
+        "  if(j.name&&j.name!==saved)saved=j.name;\n"
+        "  report(totalSize,saved);\n"
         "  return totalSize;\n"
         "}\n"
         /* Accepts either a FileList or a [{f,rel}] list built by collectEntries,

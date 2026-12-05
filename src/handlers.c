@@ -621,11 +621,22 @@ static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_
         }
     }
 
+    /* The body is streamed into "<name>.part" and renamed into place only once
+     * it arrived in full. Writing straight to the final name left a truncated
+     * file behind whenever a big upload was interrupted, and the retry then
+     * had to pick "name (1).ext": one file, two entries, one of them garbage. */
+    char temp_real[CFFS_MAX_PATH];
+    int tn = snprintf(temp_real, sizeof(temp_real), "%s.part", target_real);
+    if (tn < 0 || (size_t)tn >= sizeof(temp_real)) {
+        send_json_err(client, 500, "目标路径过长");
+        return;
+    }
+
     FILE *fp = NULL;
     if (offset == 0) {
-        fp = fs_fopen_utf8(target_real, "wb");
+        fp = fs_fopen_utf8(temp_real, "wb");
     } else {
-        fp = fs_fopen_utf8(target_real, "r+b");
+        fp = fs_fopen_utf8(temp_real, "r+b");
         if (fp && fs_fseek64(fp, offset, SEEK_SET) != 0) {
             fclose(fp);
             fp = NULL;
@@ -674,7 +685,8 @@ static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_
 
     if (!write_ok) {
         fclose(fp);
-        send_json_err(client, 500, "文件分片写入中断或磁盘已满");
+        fs_remove_utf8(temp_real);
+        send_json_err(client, 500, "上传中断或磁盘已满，未完成的临时文件已删除");
         return;
     }
     /* The last chunk defines the real length: a shorter file that reused a
@@ -683,7 +695,17 @@ static void handle_api_upload(server_config_t *cfg, sock_t client, http_request_
     bool fit_ok = (fs_truncate_here(fp) == 0);
     fclose(fp);
     if (!fit_ok) {
+        fs_remove_utf8(temp_real);
         send_json_err(client, 500, "文件长度修正失败");
+        return;
+    }
+
+    /* Move the finished upload into place. An existing file may be replaced
+     * here: the client already agreed by reusing this session name. */
+    fs_remove_utf8(target_real);
+    if (fs_rename_utf8(temp_real, target_real) != 0) {
+        fs_remove_utf8(temp_real);
+        send_json_err(client, 500, "无法保存文件（重命名失败）");
         return;
     }
     {
