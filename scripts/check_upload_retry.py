@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Guard: a retried first chunk must not turn one file into several.
+"""Guard: a retried upload must not turn one file into several.
 
-A chunked upload retries whenever a chunk's response is lost -- a proxy hiccup,
-a send timeout, a dropped connection. The first chunk always carries offset=0,
-so the retry looked exactly like a brand-new file: the "don't overwrite" rule
-renamed it "name (1).ext" and the remaining chunks followed that name. One
-dropped file arrived as two, one of them truncated.
+Uploads are sent as one request carrying the whole file. A retry happens
+whenever the response is lost (proxy hiccup, send timeout, dropped
+connection); the request always carries offset=0, so the retry looked exactly
+like a brand-new file, the "don't overwrite" rule renamed it "name (1).ext",
+and one file arrived as two -- one of them a truncated fragment.
 
-The client now sends an "sid" per upload; the server remembers which on-disk
-name that session created and reopens it on a retried offset=0.
+The client sends an "sid" per upload; the server remembers which on-disk name
+that session created and reopens it when the same session retries offset=0.
+A genuinely different upload must still get its own "(1)" name.
 """
 import base64
 import http.client
@@ -23,7 +24,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PORT = 18307
-CHUNK = 20 * 1024 * 1024
 
 
 def start_server(tmp: Path):
@@ -66,9 +66,10 @@ AUTH = "Basic " + base64.b64encode(b"admin:pw").decode()
 
 
 def post(data: bytes, off: int, sid: str, total: int) -> str:
+    """Send the whole file as a single request (offset is always 0)."""
     q = urllib.parse.urlencode({"path": "/d", "name": "retry.bin", "offset": off,
                                 "overwrite": "0", "total": total, "sid": sid})
-    body = data[off:off + CHUNK]
+    body = data
     conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=120)
     conn.putrequest("POST", "/api/upload?" + q)
     conn.putheader("Authorization", AUTH)
@@ -87,19 +88,14 @@ def main() -> int:
         return 0
     tmp = Path(tempfile.mkdtemp(prefix="cffs-retry-"))
     proc = start_server(tmp)
-    total = 2 * CHUNK + 4096
+    total = 3 * 1024 * 1024
     data = bytes((i * 11 + 5) & 0xFF for i in range(total))
     try:
-        # First chunk, then the same chunk again (the lost-response retry).
+        # First attempt, then the same upload again (the lost-response retry).
         for label in ("first", "retry"):
             out = post(data, 0, "sess-1", total)
             if '"ok":true' not in out:
-                print(f"FAIL: {label} chunk failed: {out[:160]}")
-                return 1
-        for off in (CHUNK, 2 * CHUNK):
-            out = post(data, off, "sess-1", total)
-            if '"ok":true' not in out:
-                print(f"FAIL: offset={off}: {out[:160]}")
+                print(f"FAIL: {label} upload failed: {out[:160]}")
                 return 1
 
         stored = sorted(p.name for p in (tmp / "mnt").iterdir())
@@ -116,7 +112,26 @@ def main() -> int:
         if stored != ["retry (1).bin", "retry.bin"]:
             print(f"FAIL: a second upload reused the name: {stored}")
             return 1
-        print("ok: retried first chunk kept one file; a new upload still gets (1)")
+
+        # An upload that dies mid-body must leave nothing behind: no truncated
+        # file under the final name, and no ".part" scratch file either.
+        conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=30)
+        q = urllib.parse.urlencode({"path": "/d", "name": "cut.bin", "offset": 0,
+                                    "overwrite": "0", "total": total, "sid": "sess-cut"})
+        conn.putrequest("POST", "/api/upload?" + q)
+        conn.putheader("Authorization", AUTH)
+        conn.putheader("Content-Length", str(total))
+        conn.endheaders()
+        conn.send(data[: total // 2])
+        conn.close()  # vanish in the middle, like a dropped connection
+        time.sleep(0.5)
+        leftovers = sorted(p.name for p in (tmp / "mnt").iterdir()
+                           if p.name.startswith("cut"))
+        if leftovers:
+            print(f"FAIL: an interrupted upload left {leftovers} behind")
+            return 1
+        print("ok: retried upload kept one file; a new upload still gets (1); "
+              "interrupted upload left no debris")
         return 0
     finally:
         proc.terminate()
