@@ -137,6 +137,13 @@ jobs:
       - name: Check UI macros are defined before use
         run: python3 scripts/check_ui_macros.py
 
+      - name: Check a saved bind/port change actually takes effect
+        run: |
+          # 用户把监听地址改成 0.0.0.0 保存后局域网仍连不上：界面说"已应用"，
+          # 但真正监听的是 Windows 服务，它读的还是旧配置。桌面窗口从不监听，
+          # 所以"下次启动生效"对服务用户是死路。这个脚本锁住重启链。
+          python3 scripts/check_service_restart.py
+
       - name: Compile console and background executables
         run: |
           COMMON="-O2 -Wall -Wextra -Wpedantic -std=gnu11 -Iinclude"

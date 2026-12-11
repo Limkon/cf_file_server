@@ -120,6 +120,68 @@ static int uninstall_service(void) {
     return rc;
 }
 
+/* Stop the service, wait for it to actually leave SERVICE_RUNNING, then start
+ * it again. Returns 0 only when the service ends up running.
+ *
+ * Why the wait matters: the service holds the listening socket until its
+ * process exits (service_control calls ExitProcess). Calling StartService
+ * before that point returns ERROR_SERVICE_ALREADY_RUNNING and the user's new
+ * bind address silently does not take effect - which is exactly the bug this
+ * button exists to fix. */
+static int restart_service(void) {
+    SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
+    if (!scm) return 1;
+    SC_HANDLE service = OpenServiceW(scm, SERVICE_NAME,
+                                     SERVICE_STOP | SERVICE_START |
+                                     SERVICE_QUERY_STATUS);
+    if (!service) {
+        CloseServiceHandle(scm);
+        return 1;
+    }
+
+    int rc = 0;
+    SERVICE_STATUS status;
+    if (ControlService(service, SERVICE_CONTROL_STOP, &status)) {
+        for (int i = 0; i < 100; i++) {              /* up to 10 s */
+            SERVICE_STATUS_PROCESS sp;
+            DWORD needed;
+            if (!QueryServiceStatusEx(service, SC_STATUS_PROCESS_INFO,
+                                      (BYTE *)&sp, sizeof(sp), &needed))
+                break;
+            if (sp.dwCurrentState == SERVICE_STOPPED) break;
+            Sleep(100);
+        }
+    } else if (GetLastError() != ERROR_SERVICE_NOT_ACTIVE) {
+        /* Not "already stopped" means the stop itself was refused. */
+        rc = 1;
+    }
+
+    if (rc == 0 && !StartServiceW(service, 0, NULL)) {
+        /* Already running is fine (nothing to restart), anything else is not. */
+        if (GetLastError() != ERROR_SERVICE_ALREADY_RUNNING) rc = 1;
+    }
+
+    /* Confirm the service really came back up before claiming success. */
+    if (rc == 0) {
+        rc = 1;
+        for (int i = 0; i < 100; i++) {              /* up to 10 s */
+            SERVICE_STATUS_PROCESS sp;
+            DWORD needed;
+            if (QueryServiceStatusEx(service, SC_STATUS_PROCESS_INFO,
+                                     (BYTE *)&sp, sizeof(sp), &needed) &&
+                sp.dwCurrentState == SERVICE_RUNNING) {
+                rc = 0;
+                break;
+            }
+            Sleep(100);
+        }
+    }
+
+    CloseServiceHandle(service);
+    CloseServiceHandle(scm);
+    return rc;
+}
+
 bool win_service_is_installed(void) {
     SC_HANDLE scm = OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT);
     if (!scm) return false;
@@ -142,9 +204,12 @@ bool win_service_is_running(void) {
     return running;
 }
 
-int win_service_run_elevated_action(bool install) {
+int win_service_run_elevated_action(int action) {
     wchar_t exe[MAX_PATH];
     if (!GetModuleFileNameW(NULL, exe, MAX_PATH)) return -1;
+    const wchar_t *param = L"--install-service";
+    if (action == WIN_SERVICE_ACTION_UNINSTALL) param = L"--uninstall-service";
+    else if (action == WIN_SERVICE_ACTION_RESTART) param = L"--restart-service";
     SHELLEXECUTEINFOW info;
     memset(&info, 0, sizeof(info));
     info.cbSize = sizeof(info);
@@ -152,7 +217,7 @@ int win_service_run_elevated_action(bool install) {
     info.hwnd = NULL;
     info.lpVerb = L"runas";
     info.lpFile = exe;
-    info.lpParameters = install ? L"--install-service" : L"--uninstall-service";
+    info.lpParameters = param;
     info.nShow = SW_HIDE;
     if (!ShellExecuteExW(&info)) return -1;
     WaitForSingleObject(info.hProcess, INFINITE);
@@ -176,6 +241,8 @@ bool win_service_handle_command_line(int *exit_code) {
         rc = install_service(); handled = true;
     } else if (argc > 1 && wcscmp(argv[1], L"--uninstall-service") == 0) {
         rc = uninstall_service(); handled = true;
+    } else if (argc > 1 && wcscmp(argv[1], L"--restart-service") == 0) {
+        rc = restart_service(); handled = true;
     }
     LocalFree(argv);
     if (exit_code) *exit_code = rc;

@@ -86,6 +86,7 @@
 #define ID_SERVICE_STATUS 318
 #define ID_SERVICE_INSTALL 319
 #define ID_SERVICE_REMOVE 320
+#define ID_SERVICE_RESTART 335
 #define ID_DOWNLOAD 321
 #define ID_HIDE_ON_STARTUP 322
 #define ID_DELPASS 323
@@ -374,7 +375,17 @@ static void confirm_and_exit(void) {
     DestroyWindow(g_hwnd);
 }
 
+static bool restart_service_now(bool quiet_success);
+static void update_service_status(void);
+static void update_status_text(void);
+
 static void save_settings(void) {
+    /* Capture the binding before the edit controls overwrite it: only a change
+     * of bind/port needs the running service to be restarted. */
+    char old_bind[64];
+    int old_port = g_cfg.port;
+    snprintf(old_bind, sizeof(old_bind), "%s", g_cfg.bind_addr);
+
     char port_text[32];
     get_text(ID_BIND, g_cfg.bind_addr, sizeof(g_cfg.bind_addr));
     get_text(ID_PORT, port_text, sizeof(port_text));
@@ -424,7 +435,23 @@ static void save_settings(void) {
         return;
     }
     if (g_cfg.show_tray_icon) add_tray(); else remove_tray();
-    MessageBoxW(g_hwnd, L"设置已保存并应用！\n监听地址或端口的修改将在下次启动时生效。", L"提示", MB_OK | MB_ICONINFORMATION | MB_TOPMOST);
+
+    /* "下次启动时生效" was a dead end for service users: the desktop window
+     * never listens, so nothing they did in this window could ever take
+     * effect. Apply it now instead. */
+    bool rebind = (strcmp(old_bind, g_cfg.bind_addr) != 0) || (old_port != g_cfg.port);
+    if (rebind && win_service_is_running()) {
+        if (restart_service_now(true)) {
+            MessageBoxW(g_hwnd, L"设置已保存，服务已重启，新的监听地址/端口已生效。",
+                        L"提示", MB_OK | MB_ICONINFORMATION | MB_TOPMOST);
+        }
+        /* A failed restart already reported itself with the manual fallback. */
+        return;
+    }
+    MessageBoxW(g_hwnd,
+                rebind ? L"设置已保存！监听地址/端口将在下次启动时生效。"
+                       : L"设置已保存并应用！",
+                L"提示", MB_OK | MB_ICONINFORMATION | MB_TOPMOST);
 }
 
 static void update_service_status(void) {
@@ -455,17 +482,49 @@ static void update_status_text(void) {
     SetDlgItemTextW(g_hwnd, ID_STATUS, status);
 }
 
-static void service_action(bool install) {
+/* Restart the running Windows service so it re-reads config.ini. This is the
+ * only way a changed 监听地址/端口 takes effect while the service owns the
+ * listener: the desktop window is a configuration shell and never listens. */
+static bool restart_service_now(bool quiet_success) {
+    if (!win_service_is_installed()) {
+        MessageBoxW(g_hwnd, L"尚未安装系统服务，无需重启。\n"
+                            L"当前由桌面程序在后台监听，保存后立即生效。",
+                    APP_TITLE, MB_OK | MB_ICONINFORMATION);
+        return false;
+    }
+    if (win_service_run_elevated_action(WIN_SERVICE_ACTION_RESTART) != 0) {
+        MessageBoxW(g_hwnd,
+            L"重启服务失败或管理员授权被取消。\n\n"
+            L"新的监听地址/端口尚未生效。可用管理员权限的 PowerShell 手动重启：\n"
+            L"    Restart-Service CFFileServer",
+            APP_TITLE, MB_OK | MB_ICONERROR);
+        return false;
+    }
+    g_server_owned_by_service = win_service_is_running();
+    update_service_status();
+    update_status_text();
+    if (!quiet_success) {
+        MessageBoxW(g_hwnd, L"服务已重启，新的监听地址/端口已生效。",
+                    L"提示", MB_OK | MB_ICONINFORMATION);
+    }
+    return true;
+}
+
+static void service_action(int action) {
+    const bool install = (action == WIN_SERVICE_ACTION_INSTALL);
     const wchar_t *question = install
         ? L"安装系统服务需要管理员权限。安装后请重启电脑，服务将优先运行，注册表启动会自动退出。是否继续？"
         : L"卸载服务需要管理员权限。卸载后请重新启动桌面程序，以恢复注册表启动方式。是否继续？";
     if (MessageBoxW(g_hwnd, question, APP_TITLE, MB_YESNO | MB_ICONQUESTION) != IDYES) return;
-    if (win_service_run_elevated_action(install) != 0) {
+    if (win_service_run_elevated_action(install ? WIN_SERVICE_ACTION_INSTALL
+                                                : WIN_SERVICE_ACTION_UNINSTALL) != 0) {
         MessageBoxW(g_hwnd, install ? L"服务安装失败或管理员授权被取消。" : L"服务卸载失败或管理员授权被取消。",
                     APP_TITLE, MB_OK | MB_ICONERROR);
         return;
     }
+    g_server_owned_by_service = win_service_is_running();
     update_service_status();
+    update_status_text();
     MessageBoxW(g_hwnd, install ? L"服务已安装，将在下次开机时自动运行。" : L"服务已停止并卸载。请重新启动本程序以使用桌面启动方式。",
                 L"提示", MB_OK | MB_ICONINFORMATION);
 }
@@ -882,10 +941,14 @@ static int create_controls(void) {
     group_box(L"系统服务与启动", UI_MARGIN - 8, y, sec_w, UI_SEC_H(2));
     iy = y + UI_CAP;
     label(L"服务状态:", UI_MARGIN, iy + 3, UI_LABEL_W);
-    control(L"STATIC", L"未安装", SS_CENTERIMAGE, UI_FIELD_X, iy, 106, UI_H, ID_SERVICE_STATUS);
-    control(L"BUTTON", L"安装服务", WS_TABSTOP, UI_FIELD_X + 112, iy, 74, UI_H, ID_SERVICE_INSTALL);
-    control(L"BUTTON", L"卸载服务", WS_TABSTOP, UI_FIELD_X + 192, iy, 74, UI_H, ID_SERVICE_REMOVE);
-    control(L"BUTTON", L"账号管理", WS_TABSTOP, UI_FIELD_X + 272, iy, 74, UI_H, ID_ACCOUNTS);
+    /* Four buttons plus the status box have to fit between UI_FIELD_X (94)
+     * and UI_RIGHT (474): 96 + 4*66 + 4*4px gaps = 376, ending on 470 so a
+     * wider font still cannot push the last button past the frame. */
+    control(L"STATIC", L"未安装", SS_CENTERIMAGE, UI_FIELD_X, iy, 96, UI_H, ID_SERVICE_STATUS);
+    control(L"BUTTON", L"安装服务", WS_TABSTOP, UI_FIELD_X + 100, iy, 66, UI_H, ID_SERVICE_INSTALL);
+    control(L"BUTTON", L"卸载服务", WS_TABSTOP, UI_FIELD_X + 170, iy, 66, UI_H, ID_SERVICE_REMOVE);
+    control(L"BUTTON", L"重启服务", WS_TABSTOP, UI_FIELD_X + 240, iy, 66, UI_H, ID_SERVICE_RESTART);
+    control(L"BUTTON", L"账号管理", WS_TABSTOP, UI_FIELD_X + 310, iy, 66, UI_H, ID_ACCOUNTS);
     iy += UI_ROW;
     control(L"BUTTON", L"开机启动", BS_AUTOCHECKBOX, UI_FIELD_X, iy, 92, UI_H, ID_STARTUP);
     control(L"BUTTON", L"启动时隐藏界面", BS_AUTOCHECKBOX, UI_FIELD_X + 96, iy, 136, UI_H, ID_HIDE_ON_STARTUP);
@@ -978,8 +1041,9 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                 case ID_HIDE: ShowWindow(hwnd, SW_HIDE); break;
                 case ID_QUIT: confirm_and_exit(); break;
                 case ID_SHOW: show_window(); break;
-                case ID_SERVICE_INSTALL: service_action(true); break;
-                case ID_SERVICE_REMOVE: service_action(false); break;
+                case ID_SERVICE_INSTALL: service_action(WIN_SERVICE_ACTION_INSTALL); break;
+                case ID_SERVICE_REMOVE: service_action(WIN_SERVICE_ACTION_UNINSTALL); break;
+                case ID_SERVICE_RESTART: restart_service_now(false); break;
                 case ID_HOTKEY_ENABLE: {
                     g_cfg.enable_hotkey = IsDlgButtonChecked(hwnd, ID_HOTKEY_ENABLE) == BST_CHECKED;
                     if (g_cfg.enable_hotkey) {
