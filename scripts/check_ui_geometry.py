@@ -118,6 +118,47 @@ def account_dialog_rects(text: str, m: dict[str, int]):
     return rects, local
 
 
+def main_window_rects(text: str, m: dict[str, int]):
+    """(name, x, w) for each control in the main window, plus the row pitch."""
+    body = text[text.index("static int create_controls"):]
+    body = body[: body.index("\n}\n")]
+    body = re.sub(r",\s*\n\s*", ", ", body)
+
+    rects = []
+    for mm in re.finditer(r"\bcontrol\(L\"(\w+)\",\s*(L\"[^\"]*\")?[^;]*?\);", body):
+        parts, cur, inq = [], "", False
+        args = mm.group(0)[mm.group(0).index("(") + 1: mm.group(0).rindex(")")]
+        for ch in args:
+            if ch == '"':
+                inq = not inq
+            if ch == "," and not inq:
+                parts.append(cur); cur = ""
+            else:
+                cur += ch
+        parts.append(cur)
+        parts = [p.strip() for p in parts]
+        if len(parts) < 7:
+            continue
+        label = ""
+        for p in parts[1:2]:
+            if 'L"' in p:
+                label = re.search(r'L"([^"]*)"', p).group(1)
+        x_e, w_e = parts[3], parts[5]
+        e = x_e
+        for k, v in sorted(m.items(), key=lambda kv: -len(kv[0])):
+            e = re.sub(rf"\b{k}\b", str(v), e)
+        e2 = w_e
+        for k, v in sorted(m.items(), key=lambda kv: -len(kv[0])):
+            e2 = re.sub(rf"\b{k}\b", str(v), e2)
+        try:
+            x = int(eval(e, {"__builtins__": {}}, {}))  # noqa: S307
+            w = int(eval(e2, {"__builtins__": {}}, {}))  # noqa: S307
+        except Exception:
+            continue  # expressions with local vars are checked by the Windows build
+        rects.append(((label or parts[0])[:14], x, w))
+    return rects
+
+
 def main() -> int:
     text = SRC.read_text(encoding="utf-8")
     m = macros(text)
@@ -140,11 +181,22 @@ def main() -> int:
         elif cls in ("EDIT", "BUTTON") and x >= alx and x + w > inner_right:
             problems.append(f"账号窗「{name}」右缘 {x + w} 超出分组框内边距 {inner_right}")
 
+    # The main window has the same failure mode and no other check covers it:
+    # a button added to an existing row silently hangs off the frame.
+    main_rects = main_window_rects(text, m)
+    frame_r = m["UI_FIELD_X"] + m["UI_FIELD_W"]
+    for name, x, w in main_rects:
+        if x + w > frame_r:
+            problems.append(f"主窗「{name}」右缘 {x + w} 超出字段区 {frame_r}")
+        elif x + w > m["UI_CLIENT_W"] - 8:
+            problems.append(f"主窗「{name}」右缘 {x + w} 超出客户区 {m['UI_CLIENT_W'] - 8}")
+
     if problems:
         for p in problems:
             print(f"::error::{p}")
         return 1
-    print(f"ok: 账号窗 {len(rects)} 个控件都在客户区 {client_w}px 内")
+    print(f"ok: 账号窗 {len(rects)} 个控件都在客户区 {client_w}px 内；"
+          f"主窗 {len(main_rects)} 个控件都在字段区 {frame_r}px 内")
     return 0
 
 
